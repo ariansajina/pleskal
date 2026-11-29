@@ -1682,7 +1682,7 @@ wheels = [
 
 [[package]]
 name = "svix"
-version = "2.10.0"
+version = "2.11.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "attrs" },
@@ -1692,9 +1692,9 @@ dependencies = [
     { name = "python-dateutil" },
     { name = "standardwebhooks" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/09/c0/f8d66fbf9e7a821ef917ea46003fbd4fc1df65e91aff313c04f0eea294a2/svix-2.10.0.tar.gz", hash = "sha256:8f92541cbc41be067a21e1e776e96f4dbbf7a16d9cfdafb51b133df70281408c", size = 68244, upload-time = "2026-11-09T17:08:30.176Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c9/f7/0808d035ddd238ee2df857abae7fe2f9d69cb73335eaced59ed5cf48d5a6/svix-2.11.1.tar.gz", hash = "sha256:17e57235dbf45a932521513a2913398cde169aa2047cfbf23649f86e3c0f3945", size = 70699, upload-time = "2026-11-24T10:55:16.038Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/36/a8/3634367873d93b83c3bbcc60cb2eda0e75fd1eb4c8330eca9d01572ad0bb/svix-2.10.0-py3-none-any.whl", hash = "sha256:d04d57e7f3712d156b8d1052fd21e2e510d881eef9b84ee93c1297126e91de49", size = 184947, upload-time = "2026-11-09T17:08:28.679Z" },
+    { url = "https://files.pythonhosted.org/packages/ee/3b/a6bde32dd39c1bba38852e15b93183334b8e75138e37c35c083aa0a8e4e8/svix-2.11.1-py3-none-any.whl", hash = "sha256:407eff1cc211a365a29727669c7739333b8230ec24fa89a2cffed8710823fcb4", size = 190152, upload-time = "2026-11-24T10:55:14.484Z" },
 ]
 
 [[package]]
