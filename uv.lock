@@ -1146,7 +1146,7 @@ requires-dist = [
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3.4" },
     { name = "python-dateutil", specifier = ">=2.9.0" },
     { name = "requests", specifier = ">=2.34.2" },
-    { name = "resend", specifier = ">=2.55.0" },
+    { name = "resend", specifier = ">=2.56.2" },
     { name = "sacremoses", specifier = ">=0.2.0" },
     { name = "sentry-sdk", extras = ["django"], specifier = ">=2.68.0" },
     { name = "subword-nmt", specifier = ">=0.3.8" },
@@ -1555,15 +1555,15 @@ wheels = [
 
 [[package]]
 name = "resend"
-version = "2.55.0"
+version = "2.56.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "requests" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/3a/37/8a26aa1e2b006b4b55b4ddbe630d0f357880378319584d3cdcfc7b312ad2/resend-2.55.0.tar.gz", hash = "sha256:2d28d1e66bec8b8e1a72546600d7f6695bfebcde300807381e1056e31c133fb8", size = 88297, upload-time = "2026-11-19T13:57:11.256Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ad/eb/e8a531cd90d9eb443bca524767b9ba677470fe4bdc9dbb70c1afb25dd3fe/resend-2.56.2.tar.gz", hash = "sha256:b05a7b500fe3cb0dc3ab2df9d0aa2fdd521964a9c608ae097874da3602865bcc", size = 88760, upload-time = "2026-11-26T20:59:40.628Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/bc/45/b5cf5d54d4274a34ef95c37be0740463cd29961a674cba729baa9d12e1a8/resend-2.55.0-py3-none-any.whl", hash = "sha256:355584d00cac9b9ffba279f7625a90f2baffd41a60ed2582eada5ff5e1bea53c", size = 129018, upload-time = "2026-11-19T13:57:09.764Z" },
+    { url = "https://files.pythonhosted.org/packages/68/91/76a4fe522166a5735f3d40410cf08c7abed7a4c4bb32d260303215f156b6/resend-2.56.2-py3-none-any.whl", hash = "sha256:09a9dbb7bd9e42cbf143d2ba1a6aa54594c8d718d1c2470d671aefa72e8550e5", size = 129618, upload-time = "2026-11-26T20:59:39.265Z" },
 ]
 
 [[package]]
