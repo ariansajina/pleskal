@@ -411,14 +411,49 @@ SENTRY_DSN = env("SENTRY_DSN", default="")
 SENTRY_ENVIRONMENT = env("SENTRY_ENVIRONMENT", default="")
 APP_VERSION = env("APP_VERSION", default="")
 if SENTRY_DSN:
+    import logging
+
     import sentry_sdk
     from sentry_sdk.integrations.django import DjangoIntegration
+    from sentry_sdk.integrations.logging import LoggingIntegration
+
+    # Network-identifying headers, cookies and query params to filter, on top
+    # of the SDK's built-in denylist (auth, token, password, session, csrf...).
+    _SENTRY_PII_TERMS = ["forwarded", "-ip", "remote-", "via", "-user"]
 
     sentry_sdk.init(
         dsn=SENTRY_DSN,
-        integrations=[DjangoIntegration(middleware_spans=True)],
+        integrations=[
+            # cache_spans: on by default since sentry-sdk 3; every rate-limit
+            # and analytics cache hit would become a span.
+            DjangoIntegration(middleware_spans=True, cache_spans=False),
+            # No longer auto-enabled in sentry-sdk 3: keep 2.x behaviour of
+            # turning ERROR logs into events and INFO logs into breadcrumbs,
+            # without sending Sentry logs.
+            LoggingIntegration(
+                level=None, breadcrumb_level=logging.INFO, event_level=logging.ERROR
+            ),
+        ],
         traces_sample_rate=0.2,
-        send_default_pii=False,
+        # sentry-sdk 3 replaced send_default_pii with data_collection, whose
+        # defaults collect more (user identity, request bodies, more headers
+        # and cookies, unscrubbed frame locals). This restores the 2.x
+        # send_default_pii=False behaviour, per the SDK's migration guide.
+        data_collection={
+            "user_info": False,
+            "http_bodies": [],
+            "graphql": {"document": False, "variables": False},
+            "gen_ai": {"inputs": False, "outputs": False},
+            "mcp": {"inputs": False, "outputs": False},
+            "database_query_data": False,
+            "queues": False,
+            "http_headers": {
+                "request": {"mode": "denylist", "terms": _SENTRY_PII_TERMS}
+            },
+            "cookies": {"mode": "denylist", "terms": _SENTRY_PII_TERMS},
+            "url_query_params": {"mode": "denylist", "terms": _SENTRY_PII_TERMS},
+            "stack_frame_variables": {"mode": "denylist"},
+        },
         environment=SENTRY_ENVIRONMENT or None,
         release=APP_VERSION or None,
     )
