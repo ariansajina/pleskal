@@ -417,7 +417,7 @@ if SENTRY_DSN:
     from sentry_sdk.integrations.django import DjangoIntegration
     from sentry_sdk.integrations.logging import LoggingIntegration
 
-    # Network-identifying headers, cookies and query params to filter, on top
+    # Network-identifying headers and query params to filter, on top
     # of the SDK's built-in denylist (auth, token, password, session, csrf...).
     _SENTRY_PII_TERMS = ["forwarded", "-ip", "remote-", "via", "-user"]
 
@@ -450,7 +450,9 @@ if SENTRY_DSN:
             "http_headers": {
                 "request": {"mode": "denylist", "terms": _SENTRY_PII_TERMS}
             },
-            "cookies": {"mode": "denylist", "terms": _SENTRY_PII_TERMS},
+            # 2.x sent no cookies at all; a denylist would still send e.g.
+            # Django's `messages` cookie (flash message text) verbatim.
+            "cookies": {"mode": "off"},
             "url_query_params": {"mode": "denylist", "terms": _SENTRY_PII_TERMS},
             "stack_frame_variables": {"mode": "denylist"},
         },
