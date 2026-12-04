@@ -5,7 +5,7 @@ User = get_user_model()
 
 
 class UserFactory(factory.django.DjangoModelFactory[User]):
-    class Meta:  # ty: ignore[incompatible-attribute-override]
+    class Meta:
         model = User
         skip_postgeneration_save = True
 
