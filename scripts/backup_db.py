@@ -64,7 +64,15 @@ def init_sentry() -> None:
         return
     sentry_sdk.init(
         dsn=dsn,
-        send_default_pii=False,
+        # sentry-sdk 3's replacement for send_default_pii=False (see the
+        # fuller config in config/settings.py): no user identity or bodies,
+        # and frame locals scrubbed of password/token/key-like names.
+        data_collection={
+            "user_info": False,
+            "http_bodies": [],
+            "database_query_data": False,
+            "stack_frame_variables": {"mode": "denylist"},
+        },
         environment=os.environ.get("SENTRY_ENVIRONMENT") or None,
         release=os.environ.get("APP_VERSION") or None,
     )
