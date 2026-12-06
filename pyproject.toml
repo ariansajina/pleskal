@@ -27,7 +27,7 @@ dependencies = [
     "argon2-cffi>=25.1.0",
     "resend>=2.56.2",
     "pillow-heif>=1.9.0",
-    "ctranslate2>=4.9.1",
+    "ctranslate2>=4.9.2",
     "sacremoses>=0.2.0",
     "subword-nmt>=0.3.8",
     "lingua-language-detector>=2.2.0",
@@ -42,7 +42,7 @@ dev = [
     "pytest-cov>=7.1.0",
     "factory-boy>=3.3.3",
     "django-debug-toolbar>=7.1.1",
-    "ty>=1.1.0",
+    "ty>=1.2.0",
     "pre-commit>=4.6.2",
     "pytest-xdist>=3.8.0",
 ]
