@@ -48,7 +48,6 @@ LISTING_ATTRS = (
     "CALENDAR_URL",
     "WORKSHOPS_URL",
     "HOME_URL",
-    "ICAL_URL",
     "BASE_URL",
 )
 

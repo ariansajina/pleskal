@@ -118,10 +118,15 @@ def parse_date_string(
       - Day range:        "1.–3.5.2026, 18:00"        → 1,2,3 May
       - Multiple ranges:  "1.–3.5 + 8.–10.5.2026, 18:00" → 1,2,3,8,9,10 May
       - Slot list:        "30.9.2026, 18:00 30.9.2026, 18:30 2.10.2026, 18:00"
+      - No time:          "14.4 + 14.–15.4 + 18.4.2027"  → 14,15,18 Apr at 00:00
 
-    In the range forms the time applies to every generated date.  End time is
-    derived from the Duration meta field (handled by the caller), so end_dt is
-    always None here.
+    In the range forms the time applies to every generated date.  Without a
+    time (a show announced before its times are), each date gets a 00:00
+    Copenhagen placeholder start; the daily re-scrape picks up the times once
+    they're published and stale deletion removes the placeholders.  Dates
+    named twice (overlapping ranges) are listed once.  End time is derived
+    from the Duration meta field (handled by the caller), so end_dt is always
+    None here.
     """
     # Normalise unicode dashes and whitespace
     date_str = date_str.replace("\u2013", "-").replace("\u2014", "-").strip()
@@ -141,10 +146,11 @@ def parse_date_string(
 
     # Extract trailing year and time: "..., HH:MM" or "....YYYY, HH:MM"
     time_m = re.search(r",\s*(\d{2}):(\d{2})\s*$", date_str)
-    if not time_m:
-        return []
-    hour, minute = int(time_m.group(1)), int(time_m.group(2))
-    date_str = date_str[: time_m.start()].strip()
+    if time_m:
+        hour, minute = int(time_m.group(1)), int(time_m.group(2))
+        date_str = date_str[: time_m.start()].strip()
+    else:
+        hour = minute = 0  # placeholder: no time published yet
 
     # Extract year — may appear only in the last segment after a '+'
     year_m = re.search(r"\.(\d{4})$", date_str)
@@ -183,9 +189,15 @@ def parse_date_string(
                 ).astimezone(datetime.UTC)
             except ValueError:
                 continue
-            results.append((dt, None))
+            if (dt, None) not in results:
+                results.append((dt, None))
 
     return results
+
+
+def date_string_has_time(date_str: str) -> bool:
+    """True when a date string gives a clock time (not a 00:00 placeholder)."""
+    return bool(re.search(r"\d{1,2}:\d{2}", date_str))
 
 
 # ── Detail page ───────────────────────────────────────────────────────────────
@@ -380,12 +392,17 @@ def scrape_detail(url: str, session: requests.Session) -> list[dict]:
     date_str = meta.get("date", "")
     meta_entries = parse_date_string(date_str)
     if meta_entries:
-        # Try to derive end from Duration for meta-derived entries
-        delta = parse_duration(meta.get("duration", ""))
+        # Try to derive end from Duration for meta-derived entries, but not
+        # for 00:00 placeholder starts (no time published yet)
+        delta = (
+            parse_duration(meta.get("duration", ""))
+            if date_string_has_time(date_str)
+            else None
+        )
 
-        ics_dates = {e[0].date() for e in ics_entries}
+        ics_dates = {e[0].astimezone(CPH_TZ).date() for e in ics_entries}
         for start_dt, _ in meta_entries:
-            if start_dt.date() not in ics_dates:
+            if start_dt.astimezone(CPH_TZ).date() not in ics_dates:
                 end_dt = start_dt + delta if delta else None
                 ics_entries.append((start_dt, end_dt))
 

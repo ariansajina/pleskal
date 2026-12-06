@@ -286,6 +286,11 @@ def _extract_row(event: dict, english_title: str, danish_titles: set[str]) -> st
     Danish column ("Spilletid: kl. 20.00" with an empty English "When").
     Placeholders like "tba" count as empty.
     """
+    return next(_row_values(event, english_title, danish_titles), "")
+
+
+def _row_values(event: dict, english_title: str, danish_titles: set[str]):
+    """Yield a dataTable row's non-placeholder values, English before Danish."""
     for section in event.get("sections") or []:
         for row in (section or {}).get("data") or []:
             row = row or {}
@@ -296,8 +301,7 @@ def _extract_row(event: dict, english_title: str, danish_titles: set[str]) -> st
             for field in ("textEnglish", "text"):
                 value = (row.get(field) or "").strip()
                 if value and value.lower() not in {"tba", "tbc", "tba."}:
-                    return value
-    return ""
+                    yield value
 
 
 def _extract_when(event: dict) -> str:
@@ -321,9 +325,32 @@ def _headline_when(event: dict) -> str:
     return ""
 
 
-def _extract_where(event: dict) -> str:
-    """Return the 'Where' string from the dataTable sections, or ''."""
-    return _extract_row(event, "where", {"sted", "hvor"})
+# A street address line: a street number followed later by a 4-digit postcode
+# ("Borgbjergsvej 44, 2450 København").
+_ADDRESS_LINE_RE = re.compile(r"\d+[A-Za-z]?\b.*\b\d{4}\b")
+
+
+def _where_venue(event: dict) -> tuple[str, str]:
+    """Return (venue name, address line) from the 'Where' row.
+
+    Editors sometimes put only the stage's address in one language column
+    ("— Borgbjergsvej 44, 2450 København" as the English "Where", "ANNEX
+    SCENEN" as the Danish one), so lines that start with a dash or read as a
+    street address aren't taken as the venue name; the first such line is
+    returned as the address. Either part may be ''.
+    """
+    venue = address = ""
+    for value in _row_values(event, "where", {"sted", "hvor"}):
+        for line in value.splitlines():
+            line = line.strip()
+            stripped = line.lstrip("—–- ").strip()
+            if not stripped:
+                continue
+            if line[0] in "—–-" or _ADDRESS_LINE_RE.search(stripped):
+                address = address or stripped
+            elif not venue:
+                venue = line
+    return venue, address
 
 
 def _accessibility_note(event: dict) -> str:
@@ -706,11 +733,14 @@ def build_records(event: dict, ticket_event: dict | None = None) -> list[dict]:
         end_date = start_date
 
     stages = event.get("stage") or []
-    venue_name = stages[0]["title"] if stages else "Sydhavn Teater"
-    where_str = _extract_where(event)
-    if where_str:
-        venue_name = where_str
-    venue_address = _stage_address(venue_name)
+    stage_title = stages[0]["title"] if stages else ""
+    venue_name = stage_title or "Sydhavn Teater"
+    where_venue, where_address = _where_venue(event)
+    # The "Where" row names the place, unless it only restates the stage
+    # (often in capitals, "ANNEX SCENEN"): then keep the stage's own spelling.
+    if where_venue and _stage_key(where_venue) != _stage_key(stage_title):
+        venue_name = where_venue
+    venue_address = _stage_address(venue_name) or where_address
 
     categories = event.get("category") or []
     raw_category = categories[0]["title"].lower() if categories else ""
