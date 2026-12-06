@@ -101,8 +101,7 @@ Check:
 
 - `upcoming_count` of 0, or a `last_listed` date only a few weeks out,
   while the source's programme runs further → stale.
-- Open the scraper's `listing_url` (from the JSON; for Warehouse9 that is an
-  iCal feed — `https://warehouse9.dk/events/` is the human listing) and pick
+- Open the scraper's `listing_url` (from the JSON) and pick
   1–2 upcoming events there. Each should appear in `upcoming_titles`
   (allow for translated titles and for events announced in the last day or
   two — the scrape cron runs daily). Several missing events → the scraper

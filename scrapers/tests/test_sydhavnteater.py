@@ -9,8 +9,8 @@ import requests
 from scrapers.sydhavnteater import (
     CATEGORY_MAP,
     CPH_TZ,
-    _extract_where,
     _stage_address,
+    _where_venue,
     build_records,
     fetch_ticket_event,
     is_upcoming,
@@ -276,8 +276,8 @@ def test_build_records_stage_name_spacing_variant_still_resolves():
     assert records[0]["venue_address"] == "Borgbjergsvej 44"
 
 
-def test_extract_where_returns_empty_when_missing():
-    assert _extract_where(_make_event()) == ""
+def test_where_venue_returns_empty_when_missing():
+    assert _where_venue(_make_event()) == ("", "")
 
 
 # ── _stage_address ───────────────────────────────────────────────────────────
@@ -295,9 +295,26 @@ def test_stage_address_unknown_stage_returns_empty():
     assert _stage_address("Sydhavn Teater") == ""
 
 
-def test_extract_where_case_insensitive():
+def test_where_venue_case_insensitive():
     sections = [{"data": [{"titleEnglish": "WHERE", "textEnglish": "Somewhere"}]}]
-    assert _extract_where(_make_event(sections=sections)) == "Somewhere"
+    assert _where_venue(_make_event(sections=sections)) == ("Somewhere", "")
+
+
+def test_where_venue_splits_name_and_address_lines():
+    sections = [
+        {
+            "data": [
+                {
+                    "titleEnglish": "Where",
+                    "textEnglish": "Annex scenen\n— Borgbjergsvej 44, 2450 København",
+                }
+            ]
+        }
+    ]
+    assert _where_venue(_make_event(sections=sections)) == (
+        "Annex scenen",
+        "Borgbjergsvej 44, 2450 København",
+    )
 
 
 def test_build_records_unknown_category_defaults_to_other():
@@ -456,6 +473,57 @@ def test_build_records_falls_back_to_danish_rows():
     assert start.astimezone(CPH_TZ).time() == datetime.time(20, 0)
     assert end - start == datetime.timedelta(hours=1, minutes=15)
     assert records[0]["venue_name"] == "Annex scenen"
+
+
+def test_build_records_where_address_only_keeps_stage():
+    # STAY: the English "Where" is only the stage's address line, the Danish
+    # one the stage in capitals.
+    sections = [
+        {
+            "data": [
+                _row(
+                    "STED",
+                    "ANNEX SCENEN",
+                    "Where",
+                    "— Borgbjergsvej 44, 2450 København",
+                )
+            ]
+        }
+    ]
+    records = build_records(
+        _make_event(sections=sections, stage=[{"title": "Annex scenen"}])
+    )
+    assert records[0]["venue_name"] == "Annex scenen"
+    assert records[0]["venue_address"] == "Borgbjergsvej 44"
+
+
+def test_build_records_where_only_address_line_used_as_address():
+    sections = [
+        {"data": [_row("Sted", "", "Where", "— Enghavevej 80, 2450 København")]}
+    ]
+    records = build_records(
+        _make_event(sections=sections, stage=[{"title": "Site specific"}])
+    )
+    assert records[0]["venue_name"] == "Site specific"
+    assert records[0]["venue_address"] == "Enghavevej 80, 2450 København"
+
+
+def test_build_records_name_and_address_lines():
+    sections = [
+        {
+            "data": [
+                _row(
+                    "Sted",
+                    "",
+                    "Where",
+                    "Annex scenen\n— Borgbjergsvej 44, 2450 København",
+                )
+            ]
+        }
+    ]
+    records = build_records(_make_event(sections=sections))
+    assert records[0]["venue_name"] == "Annex scenen"
+    assert records[0]["venue_address"] == "Borgbjergsvej 44"
 
 
 def test_build_records_danish_where_used_when_english_is_empty():

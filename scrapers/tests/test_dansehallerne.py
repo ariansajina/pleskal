@@ -6,6 +6,7 @@ import datetime
 import zoneinfo
 from unittest.mock import MagicMock
 
+import pytest
 import requests
 from bs4 import BeautifulSoup
 
@@ -70,8 +71,28 @@ def test_invalid_returns_empty():
     assert parse_date_string("not a date") == []
 
 
-def test_missing_time_returns_empty():
-    assert parse_date_string("1.5.2026") == []
+def test_missing_time_gives_midnight_placeholder():
+    assert parse_date_string("1.5.2026") == [(_dt(2026, 5, 1, 0, 0), None)]
+
+
+@pytest.mark.parametrize(
+    ("date_str", "days"),
+    [
+        # HIDDEN REALMS: overlapping ranges, each day listed once
+        (
+            "14.4 + 14.\u201315.4 + 15.\u201316.4 + 16.\u201317.4 + 17.\u201318.4 + 18.4.2027",
+            [14, 15, 16, 17, 18],
+        ),
+        ("26.4 + 28.\u201330.4.2027", [26, 28, 29, 30]),
+        ("18.\u201321.2.2027", [18, 19, 20, 21]),
+    ],
+)
+def test_untimed_date_lines_give_one_placeholder_per_day(date_str, days):
+    result = parse_date_string(date_str)
+    local = [start.astimezone(CPH_TZ) for start, _ in result]
+    assert [d.day for d in local] == days
+    assert all((d.hour, d.minute) == (0, 0) for d in local)
+    assert all(end is None for _, end in result)
 
 
 def test_missing_year_returns_empty():
@@ -325,6 +346,39 @@ def test_scrape_detail_returns_records():
     assert results[0]["title"] == "Dance Show"
     assert results[0]["external_source"] == "dansehallerne"
     assert results[0]["is_wheelchair_accessible"] is True
+
+
+def test_scrape_detail_untimed_dates_get_placeholders_without_end():
+    html = _MINIMAL_META_HTML.replace(
+        "1.6.2026, 20:00", "14.4 + 14.\u201315.4.2027"
+    ).replace(
+        '<div class="row"><div class="key">Venue</div>',
+        '<div class="row"><div class="key">Duration</div>'
+        '<div class="value">1 hour</div></div>'
+        '<div class="row"><div class="key">Venue</div>',
+    )
+    results = scrape_detail(
+        "https://dansehallerne.dk/en/2026/11/26/hidden-realms/", _mock_session(html)
+    )
+    assert [r["start_datetime"] for r in results] == [
+        _dt(2027, 4, 14, 0, 0).isoformat(),
+        _dt(2027, 4, 15, 0, 0).isoformat(),
+    ]
+    assert all(r["end_datetime"] is None for r in results)
+
+
+def test_scrape_detail_timed_dates_keep_duration_end():
+    html = _MINIMAL_META_HTML.replace(
+        '<div class="row"><div class="key">Venue</div>',
+        '<div class="row"><div class="key">Duration</div>'
+        '<div class="value">1 hour</div></div>'
+        '<div class="row"><div class="key">Venue</div>',
+    )
+    results = scrape_detail(
+        "https://dansehallerne.dk/en/public-program/performance/1/",
+        _mock_session(html),
+    )
+    assert results[0]["end_datetime"] == _dt(2026, 6, 1, 21, 0).isoformat()
 
 
 def test_scrape_detail_http_error_returns_empty():
