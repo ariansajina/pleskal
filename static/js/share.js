@@ -2,14 +2,12 @@
 // Uses navigator.share when available (mobile / PWA), falls back to
 // copying the current URL to the clipboard otherwise.
 //
-// The share sheet gets the URL and a title only, no `text`: with both text
-// and a URL, iOS's "Copy" action puts both on the pasteboard and mail and
+// The share sheet gets the URL only, no `title` or `text`: with text and a
+// URL, iOS's "Copy" action puts both on the pasteboard and mail and
 // messaging apps paste just the text, so the link was lost.
 document.addEventListener("DOMContentLoaded", function () {
   var btn = document.getElementById("share-btn");
   if (!btn) return;
-
-  var title = btn.getAttribute("data-share-title") || document.title;
 
   function flash(message) {
     var original = btn.getAttribute("data-original-label");
@@ -27,7 +25,7 @@ document.addEventListener("DOMContentLoaded", function () {
     btn.textContent = "Share";
     btn.addEventListener("click", function () {
       navigator
-        .share({ title: title, url: window.location.href })
+        .share({ url: window.location.href })
         .catch(function () {
           // User dismissed the share sheet or share was blocked; ignore.
         });
