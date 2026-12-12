@@ -9,9 +9,11 @@ import requests
 from scrapers.sydhavnteater import (
     CATEGORY_MAP,
     CPH_TZ,
+    APIUnavailable,
     _stage_address,
     _where_venue,
     build_records,
+    fetch_events,
     fetch_ticket_event,
     is_upcoming,
     parse_description,
@@ -42,6 +44,56 @@ def _make_event(**overrides) -> dict:
     }
     base.update(overrides)
     return base
+
+
+# ── fetch_events ──────────────────────────────────────────────────────────────
+
+
+def _json_response(payload) -> MagicMock:
+    resp = MagicMock(status_code=200, headers={"Content-Type": "application/json"})
+    resp.json.return_value = payload
+    return resp
+
+
+def _non_json_response() -> MagicMock:
+    resp = MagicMock(status_code=200, headers={"Content-Type": "text/html"})
+    resp.text = "<html>Service temporarily unavailable</html>"
+    resp.json.side_effect = requests.exceptions.JSONDecodeError(
+        "Expecting value", "", 0
+    )
+    return resp
+
+
+def test_fetch_events_returns_entries():
+    session = MagicMock()
+    session.post.return_value = _json_response({"data": {"eventsEntries": [{"a": 1}]}})
+    assert fetch_events(session, retry_delay=0) == [{"a": 1}]
+    assert session.post.call_count == 1
+
+
+def test_fetch_events_retries_non_json_answer():
+    session = MagicMock()
+    session.post.side_effect = [
+        _non_json_response(),
+        _json_response({"data": {"eventsEntries": []}}),
+    ]
+    assert fetch_events(session, retry_delay=0) == []
+    assert session.post.call_count == 2
+
+
+def test_fetch_events_raises_after_second_non_json_answer():
+    session = MagicMock()
+    session.post.side_effect = [_non_json_response(), _non_json_response()]
+    with pytest.raises(APIUnavailable, match="text/html.*temporarily unavailable"):
+        fetch_events(session, retry_delay=0)
+    assert session.post.call_count == 2
+
+
+def test_fetch_events_raises_on_graphql_errors():
+    session = MagicMock()
+    session.post.return_value = _json_response({"errors": [{"message": "boom"}]})
+    with pytest.raises(RuntimeError, match="GraphQL errors"):
+        fetch_events(session, retry_delay=0)
 
 
 # ── is_upcoming ───────────────────────────────────────────────────────────────
