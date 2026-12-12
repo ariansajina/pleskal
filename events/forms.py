@@ -176,8 +176,8 @@ class ExtraDateForm(forms.Form):
             raise forms.ValidationError("Enter the date.")
         if start_time is None:
             raise forms.ValidationError("Enter the start time.")
-        start = datetime.datetime.combine(day, start_time)
-        end = None
+        start: datetime.datetime = datetime.datetime.combine(day, start_time)
+        end: datetime.datetime | None = None
         if end_time := cleaned.get("end_time"):
             end = datetime.datetime.combine(day, end_time)
             if end == start:

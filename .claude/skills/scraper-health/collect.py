@@ -295,8 +295,8 @@ def inspect_event(
             data = parsed
             break
 
-    start = datetime.datetime.fromisoformat(data["startDate"])
-    end = (
+    start: datetime.datetime = datetime.datetime.fromisoformat(data["startDate"])
+    end: datetime.datetime | None = (
         datetime.datetime.fromisoformat(data["endDate"])
         if data.get("endDate")
         else None
