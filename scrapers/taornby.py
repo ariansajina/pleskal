@@ -677,11 +677,14 @@ def scrape() -> list[dict]:
     # The program stays up after the festival; its past performances are not
     # events to publish.
     now = datetime.datetime.now(datetime.UTC)
+
+    def _parse_iso(value: str) -> datetime.datetime:
+        return datetime.datetime.fromisoformat(value)
+
     upcoming = [
         r
         for r in records
-        if datetime.datetime.fromisoformat(r["end_datetime"] or r["start_datetime"])
-        >= now
+        if _parse_iso(r["end_datetime"] or r["start_datetime"]) >= now
     ]
     if len(upcoming) < len(records):
         log.info("Dropped %d past records", len(records) - len(upcoming))

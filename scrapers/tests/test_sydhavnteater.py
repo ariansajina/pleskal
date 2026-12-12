@@ -468,8 +468,10 @@ def test_build_records_falls_back_to_danish_rows():
         _make_event(sections=sections, stage=[{"title": "Annex scenen"}])
     )
     assert len(records) == 1
-    start = datetime.datetime.fromisoformat(records[0]["start_datetime"])
-    end = datetime.datetime.fromisoformat(records[0]["end_datetime"])
+    start: datetime.datetime = datetime.datetime.fromisoformat(
+        records[0]["start_datetime"]
+    )
+    end: datetime.datetime = datetime.datetime.fromisoformat(records[0]["end_datetime"])
     assert start.astimezone(CPH_TZ).time() == datetime.time(20, 0)
     assert end - start == datetime.timedelta(hours=1, minutes=15)
     assert records[0]["venue_name"] == "Annex scenen"
@@ -542,8 +544,10 @@ def test_build_records_duration_sets_end_time():
         }
     ]
     records = build_records(_make_event(sections=sections))
-    start = datetime.datetime.fromisoformat(records[0]["start_datetime"])
-    end = datetime.datetime.fromisoformat(records[0]["end_datetime"])
+    start: datetime.datetime = datetime.datetime.fromisoformat(
+        records[0]["start_datetime"]
+    )
+    end: datetime.datetime = datetime.datetime.fromisoformat(records[0]["end_datetime"])
     assert end - start == datetime.timedelta(minutes=25)
 
 

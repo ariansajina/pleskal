@@ -342,7 +342,7 @@ def is_upcoming(record: dict, now: datetime.datetime | None = None) -> bool:
         now = datetime.datetime.now(datetime.UTC)
     ref = record.get("end_datetime") or record["start_datetime"]
     try:
-        ref_dt = datetime.datetime.fromisoformat(ref)
+        ref_dt: datetime.datetime = datetime.datetime.fromisoformat(ref)
     except ValueError:
         return False
     return ref_dt >= now

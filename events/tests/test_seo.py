@@ -171,10 +171,9 @@ class TestEventJsonLd:
         data = json.loads(
             self._extract_jsonld(client.get(event.get_absolute_url()).content.decode())
         )
-        start = datetime.datetime.fromisoformat(data["startDate"])
-        assert datetime.datetime.fromisoformat(data["endDate"]) - start == (
-            datetime.timedelta(hours=1)
-        )
+        start: datetime.datetime = datetime.datetime.fromisoformat(data["startDate"])
+        end: datetime.datetime = datetime.datetime.fromisoformat(data["endDate"])
+        assert end - start == (datetime.timedelta(hours=1))
 
     def test_jsonld_keeps_end_date(self, client):
         start = timezone.now() + datetime.timedelta(days=5)
