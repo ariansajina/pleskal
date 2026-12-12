@@ -32,6 +32,7 @@ from __future__ import annotations
 import datetime
 import logging
 import re
+import time
 import zoneinfo
 
 import markdownify
@@ -196,17 +197,47 @@ log = logging.getLogger(__name__)
 # ── API fetch ─────────────────────────────────────────────────────────────────
 
 
-def fetch_events(session: requests.Session | None = None) -> list[dict]:
-    """POST the GraphQL query and return the raw list of event dicts."""
+class APIUnavailable(RuntimeError):
+    """The CMS API answered without a JSON body (twice)."""
+
+
+def fetch_events(
+    session: requests.Session | None = None, retry_delay: float = 10.0
+) -> list[dict]:
+    """POST the GraphQL query and return the raw list of event dicts.
+
+    The session retries 5xx and 429 answers, but the CMS sometimes answers
+    200 with a body that isn't JSON (empty, or an HTML error page).  That is
+    retried once after *retry_delay* seconds; a second such answer raises
+    :class:`APIUnavailable` naming what came back, so the failure report shows
+    the body instead of a bare JSONDecodeError.
+    """
     session = session or make_session()
-    resp = session.post(
-        API_URL,
-        headers=HEADERS,
-        json={"query": GRAPHQL_QUERY},
-        timeout=30,
-    )
-    resp.raise_for_status()
-    data = resp.json()
+    for attempt in (1, 2):
+        resp = session.post(
+            API_URL,
+            headers=HEADERS,
+            json={"query": GRAPHQL_QUERY},
+            timeout=30,
+        )
+        resp.raise_for_status()
+        try:
+            data = resp.json()
+        except ValueError:
+            problem = (
+                f"status {resp.status_code}, "
+                f"content-type {resp.headers.get('Content-Type')!r}, "
+                f"body {resp.text[:200]!r}"
+            )
+            log.warning(
+                "Non-JSON answer from %s (try %d): %s", API_URL, attempt, problem
+            )
+            if attempt == 1:
+                time.sleep(retry_delay)
+            continue
+        break
+    else:
+        raise APIUnavailable(f"{API_URL}: {problem}")
     if "errors" in data:
         raise RuntimeError(f"GraphQL errors: {data['errors']}")
     return data["data"]["eventsEntries"]
