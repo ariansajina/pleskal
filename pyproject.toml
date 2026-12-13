@@ -44,7 +44,7 @@ dev = [
     "django-debug-toolbar>=7.1.1",
     "ty>=1.2.0",
     "pre-commit>=4.6.2",
-    "pytest-xdist>=3.8.0",
+    "pytest-xdist>=3.9.0",
 ]
 
 [tool.ruff]
