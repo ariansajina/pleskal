@@ -378,6 +378,8 @@ def split_sessions(record: dict, last_date: datetime.date | None) -> list[dict]:
         else None
     )
     records = []
+    if end and _is_all_day(start, end):
+        end = None  # each session is then a day without a time of day
     for day in sessions:
         session_end = combine_dt(day, end.time()) if end else None
         records.append(
@@ -406,7 +408,8 @@ def split_days(record: dict) -> list[dict]:
     start = datetime.datetime.fromisoformat(record["start_datetime"]).astimezone(CPH_TZ)
     end = datetime.datetime.fromisoformat(record["end_datetime"]).astimezone(CPH_TZ)
     days = (end.date() - start.date()).days + 1
-    if days < 2 or days > MAX_DAILY_SPLIT_DAYS:
+    # A span without a time of day has no daily time to split on.
+    if days < 2 or days > MAX_DAILY_SPLIT_DAYS or _is_all_day(start, end):
         return [record]
     return [
         {
@@ -420,6 +423,30 @@ def split_days(record: dict) -> list[dict]:
         }
         for i in range(days)
     ]
+
+
+def _all_day_span(
+    start_date: datetime.date, end_date_str: str
+) -> tuple[datetime.datetime, datetime.datetime | None]:
+    """Midnight start for a listing without a time of day.
+
+    A run over several days (a residency, "4.1.27 – 30.1.27") ends at the
+    midnight after its last day, like Warehouse9's all-day events; a single
+    day keeps no end.
+    """
+    start_dt = combine_dt(start_date, datetime.time(0, 0))
+    end_date = parse_date(end_date_str) if end_date_str else None
+    if end_date and end_date > start_date:
+        return start_dt, combine_dt(
+            end_date + datetime.timedelta(days=1), datetime.time(0, 0)
+        )
+    return start_dt, None
+
+
+def _is_all_day(start: datetime.datetime, end: datetime.datetime) -> bool:
+    """True for a span from midnight to a later midnight (no time of day)."""
+    midnight = datetime.time(0, 0)
+    return start.time() == midnight and end.time() == midnight and end > start
 
 
 # ── Detail page ───────────────────────────────────────────────────────────────
@@ -599,10 +626,9 @@ def scrape_detail(
                 end_dt = combine_dt(end_day, end_time)
         except ValueError as exc:
             log.warning("Cannot parse time %r at %s: %s", time_str, url, exc)
-            # Fall back to midnight start with no end
-            start_dt = combine_dt(start_date, datetime.time(0, 0))
+            start_dt, end_dt = _all_day_span(start_date, end_date_str)
     else:
-        start_dt = combine_dt(start_date, datetime.time(0, 0))
+        start_dt, end_dt = _all_day_span(start_date, end_date_str)
 
     # ── Venue / address ───────────────────────────────────────────────────────
     place_text = _get_info_row_value(info_div, "place")
