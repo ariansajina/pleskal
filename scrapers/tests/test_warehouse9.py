@@ -3,9 +3,12 @@
 import datetime
 from unittest.mock import MagicMock
 
+import pytest
+
 from scrapers.warehouse9 import (
     API_URL,
     LOOKBACK_DAYS,
+    APIUnavailable,
     _determine_category,
     _extract_image_url,
     _format_description,
@@ -399,10 +402,21 @@ def test_build_record_stated_denial_beats_the_venue():
 # ── fetch_events ──────────────────────────────────────────────────────────────
 
 
-def _response(payload: dict) -> MagicMock:
+def _response(
+    payload: object = None,
+    *,
+    status: int = 200,
+    content_type: str = "application/json; charset=UTF-8",
+    text: str = "",
+    headers: dict | None = None,
+) -> MagicMock:
     resp = MagicMock()
+    resp.status_code = status
+    resp.ok = status < 400
+    resp.url = API_URL
+    resp.text = text
+    resp.headers = {"Content-Type": content_type, **(headers or {})}
     resp.json.return_value = payload
-    resp.raise_for_status.return_value = None
     return resp
 
 
@@ -428,3 +442,40 @@ def test_fetch_events_empty_listing():
     session = MagicMock()
     session.get.return_value = _response({"events": [], "total": 0})
     assert fetch_events(session) == []
+
+
+def test_fetch_events_names_a_cloudflare_challenge():
+    session = MagicMock()
+    session.get.return_value = _response(
+        status=403,
+        content_type="text/html; charset=UTF-8",
+        text="<!DOCTYPE html><title>Just a moment...</title>",
+        headers={"cf-mitigated": "challenge"},
+    )
+    with pytest.raises(APIUnavailable, match=r"HTTP 403 .*Cloudflare challenge"):
+        fetch_events(session)
+
+
+def test_fetch_events_rejects_a_200_html_answer():
+    session = MagicMock()
+    session.get.return_value = _response(
+        content_type="text/html", text="<html>maintenance</html>"
+    )
+    with pytest.raises(APIUnavailable, match="HTTP 200 .*maintenance"):
+        fetch_events(session)
+
+
+def test_fetch_events_rejects_invalid_json():
+    resp = _response(text="{broken")
+    resp.json.side_effect = ValueError("Expecting value")
+    session = MagicMock()
+    session.get.return_value = resp
+    with pytest.raises(APIUnavailable, match="invalid JSON"):
+        fetch_events(session)
+
+
+def test_fetch_events_rejects_a_non_object_answer():
+    session = MagicMock()
+    session.get.return_value = _response([])
+    with pytest.raises(APIUnavailable, match="answered list"):
+        fetch_events(session)

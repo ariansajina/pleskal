@@ -97,6 +97,38 @@ log = logging.getLogger(__name__)
 # ── API fetch ─────────────────────────────────────────────────────────────────
 
 
+class APIUnavailable(RuntimeError):
+    """The REST API refused the request or answered without JSON.
+
+    Raised in place of a bare HTTPError / JSONDecodeError so the failure report
+    says what came back: a Cloudflare challenge (``cf-mitigated``) means the
+    scraper's host is blocked, as the plugin's iCal feed already is.
+    """
+
+
+def _api_json(resp: requests.Response) -> dict:
+    """Return the JSON body of an API answer, or raise :class:`APIUnavailable`."""
+    content_type = resp.headers.get("Content-Type", "")
+    challenge = resp.headers.get("cf-mitigated", "")
+    if not resp.ok or "json" not in content_type.lower():
+        raise APIUnavailable(
+            f"Warehouse9 REST API unavailable: HTTP {resp.status_code}"
+            f" ({content_type or 'no Content-Type'}"
+            + (f", Cloudflare {challenge}" if challenge else "")
+            + f") from {resp.url}: {resp.text[:200]!r}"
+        )
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise APIUnavailable(
+            f"Warehouse9 REST API answered invalid JSON from {resp.url}:"
+            f" {resp.text[:200]!r}"
+        ) from exc
+    if not isinstance(data, dict):
+        raise APIUnavailable(f"Warehouse9 REST API answered {type(data).__name__}")
+    return data
+
+
 def fetch_events(
     session: requests.Session | None = None,
     today: datetime.date | None = None,
@@ -112,8 +144,7 @@ def fetch_events(
         if not url:
             break
         resp = session.get(url, params=params, headers=HEADERS, timeout=30)
-        resp.raise_for_status()
-        data = resp.json()
+        data = _api_json(resp)
         events.extend(data.get("events") or [])
         # next_rest_url carries every query parameter itself.
         url, params = data.get("next_rest_url"), None

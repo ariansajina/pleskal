@@ -655,6 +655,69 @@ def test_scrape_detail_no_time_falls_back_to_midnight():
     assert dt.minute == 0
 
 
+def test_scrape_detail_untimed_residency_spans_its_dates():
+    """A run with no time and no worksharing ends at the midnight after it."""
+    html = """
+    <html><body>
+      <div class="section-tag">IN DEPTH: The future is ours</div>
+      <div class="event-info">
+        <div class="info-row">
+          <div class="row-title">Time</div>
+          <div class="size-medium"></div>
+        </div>
+      </div>
+    </body></html>
+    """
+    session = _mock_session(html)
+    result = scrape_detail(
+        "https://www.hautscene.dk/en/events/in-depth-fremtiden-er-vores",
+        session,
+        listing_start_date="January 4, 2027",
+        listing_end_date="January 30, 2027",
+    )
+    assert result is not None
+    start = datetime.datetime.fromisoformat(result["start_datetime"]).astimezone(CPH_TZ)
+    end = datetime.datetime.fromisoformat(result["end_datetime"]).astimezone(CPH_TZ)
+    assert start == datetime.datetime(2027, 1, 4, 0, 0, tzinfo=CPH_TZ)
+    assert end == datetime.datetime(2027, 1, 31, 0, 0, tzinfo=CPH_TZ)
+    assert split_days(result) == [result]
+
+
+def test_scrape_detail_untimed_short_run_is_not_split_into_days():
+    html = """
+    <html><body>
+      <div class="section-tag">Weekend lab</div>
+      <div class="event-info"></div>
+    </body></html>
+    """
+    session = _mock_session(html)
+    result = scrape_detail(
+        "https://www.hautscene.dk/en/events/x",
+        session,
+        listing_start_date="March 6, 2027",
+        listing_end_date="March 7, 2027",
+    )
+    assert result is not None
+    end = datetime.datetime.fromisoformat(result["end_datetime"]).astimezone(CPH_TZ)
+    assert end == datetime.datetime(2027, 3, 8, 0, 0, tzinfo=CPH_TZ)
+    assert split_days(result) == [result]
+
+
+def test_split_sessions_of_an_untimed_span_have_no_end():
+    record = {
+        "start_datetime": combine_dt(
+            datetime.date(2027, 1, 4), datetime.time(0, 0)
+        ).isoformat(),
+        "end_datetime": combine_dt(
+            datetime.date(2027, 1, 12), datetime.time(0, 0)
+        ).isoformat(),
+        "description": "Sessions on 4 January 2027 and 11 January 2027.",
+    }
+    records = split_sessions(record, datetime.date(2027, 1, 11))
+    assert len(records) == 2
+    assert all(r["end_datetime"] is None for r in records)
+
+
 def test_scrape_detail_bad_time_falls_back_to_midnight():
     html = """
     <html><body>
