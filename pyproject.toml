@@ -23,26 +23,26 @@ dependencies = [
     "lxml>=6.2.0",
     "django-anymail[resend]>=15.3",
     "markdownify>=1.2.4",
-    "django-allauth>=65.23.0",
+    "django-allauth>=65.23.2",
     "argon2-cffi>=25.1.0",
-    "resend>=2.57.1",
+    "resend>=2.60.0",
     "pillow-heif>=1.9.0",
-    "ctranslate2>=4.9.3",
+    "ctranslate2>=4.9.4",
     "sacremoses>=0.2.0",
     "subword-nmt>=0.3.8",
     "lingua-language-detector>=2.2.0",
-    "python-dateutil>=2.9.0",
+    "python-dateutil>=4.0.0",
 ]
 
 [dependency-groups]
 dev = [
-    "ruff>=0.17.7",
+    "ruff>=0.17.8",
     "pytest>=9.1.1",
     "pytest-django>=4.14.0",
     "pytest-cov>=7.1.0",
     "factory-boy>=3.3.3",
     "django-debug-toolbar>=7.1.1",
-    "ty>=1.4.0",
+    "ty>=1.5.0",
     "pre-commit>=4.6.2",
     "pytest-xdist>=3.9.0",
 ]
