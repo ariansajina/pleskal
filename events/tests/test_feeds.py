@@ -139,13 +139,13 @@ class TestICalFeed:
         """A scraped event's iCal UID must survive delete+recreate by the
         importer (same external_source/source_url/start_datetime), so
         subscriber calendars don't see a duplicate entry."""
-        from events.feeds import _stable_uid
+        from events.feeds import stable_uid
 
         original = EventFactory.create(
             external_source="hautscene",
             source_url="https://hautscene.dk/event/1",
         )
-        uid_before = _stable_uid(original)
+        uid_before = stable_uid(original)
         original_id = original.pk
         original.delete()
 
@@ -155,10 +155,10 @@ class TestICalFeed:
             start_datetime=original.start_datetime,
         )
         assert recreated.pk != original_id
-        assert _stable_uid(recreated) == uid_before
+        assert stable_uid(recreated) == uid_before
 
     def test_ical_uid_differs_for_different_scraped_events(self, client):
-        from events.feeds import _stable_uid
+        from events.feeds import stable_uid
 
         e1 = EventFactory.create(
             external_source="hautscene", source_url="https://hautscene.dk/event/1"
@@ -166,7 +166,7 @@ class TestICalFeed:
         e2 = EventFactory.create(
             external_source="hautscene", source_url="https://hautscene.dk/event/2"
         )
-        assert _stable_uid(e1) != _stable_uid(e2)
+        assert stable_uid(e1) != stable_uid(e2)
 
     def test_ical_is_valid_ical(self, client):
         EventFactory.create()

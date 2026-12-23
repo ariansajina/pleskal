@@ -19,6 +19,12 @@ class CustomAuthenticationForm(AuthenticationForm):
         self.fields["username"].widget.attrs.setdefault("autocomplete", "username")
 
 
+class ResendVerificationForm(forms.Form):
+    email = forms.EmailField(
+        widget=forms.EmailInput(attrs={"class": "form-input", "autocomplete": "email"}),
+    )
+
+
 class ProfileForm(forms.ModelForm):
     # Not a model field: changing email requires re-verification (see
     # EditProfileView.post), so it's handled separately from the model save

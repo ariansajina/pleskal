@@ -130,6 +130,14 @@ commands from a shell inside the service (see the scraper section below).
 **Rollback:** safe. Older releases ignore the `thumbnail` column, and the files
 under `events/thumbs/` are only orphaned, not referenced by anything else.
 
+### Client IP
+
+Rate limits, login lockouts and unique-visitor counts need each visitor's own
+IP address. `config.ratelimit.get_client_ip` reads `X-Real-IP`: Railway's edge
+overwrites it on every request and, behind Cloudflare, sets it to the visitor's
+address. The last `X-Forwarded-For` entry is a proxy shared by many visitors.
+If another proxy is ever put between Railway's edge and the app, revisit this.
+
 ### Media domain
 
 Event images live in the R2 bucket. Serve them from a custom domain connected

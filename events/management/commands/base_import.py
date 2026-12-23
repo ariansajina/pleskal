@@ -15,6 +15,7 @@ import json
 import math
 import os
 import urllib.request
+from collections import defaultdict
 from pathlib import Path
 
 import sentry_sdk
@@ -24,6 +25,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
 
+from events.feeds import stable_uid
 from events.geocoding import geocode
 from events.models import (
     MAX_PRICE_NOTE_LENGTH,
@@ -296,6 +298,17 @@ class BaseEventImportCommand(BaseCommand):
         # deletion so the event isn't deleted right after being updated.
         rematched: set[tuple[str, datetime.datetime]] = set()
 
+        # Dates whose start changed at the source: the existing event is
+        # updated, keeping its URL, instead of being deleted and recreated.
+        rescheduled = self._match_rescheduled(existing, incoming, moved_index)
+
+        def find_existing(key, rec) -> Event | None:
+            if key in existing:
+                return existing[key]
+            if key in rescheduled:
+                return existing[rescheduled[key]]
+            return self._moved_event(rec, key[1], moved_index, incoming, rematched)
+
         created = updated = deleted = 0
         skipped = cancelled
 
@@ -314,9 +327,7 @@ class BaseEventImportCommand(BaseCommand):
         resolved_images: dict[str, str | None] = {}
         if not dry_run and not skip_images:
             for key, rec in incoming.items():
-                existing_event = existing.get(key) or self._moved_event(
-                    rec, key[1], moved_index, incoming, rematched
-                )
+                existing_event = find_existing(key, rec)
                 image_url = rec.get("image_url", "")
                 if not image_url or (
                     existing_event is not None
@@ -341,9 +352,7 @@ class BaseEventImportCommand(BaseCommand):
         if not dry_run and getattr(settings, "GEOCODING_ENABLED", True):
             geocode_queries: set[str] = set()
             for key, rec in incoming.items():
-                existing_event = existing.get(key) or self._moved_event(
-                    rec, key[1], moved_index, incoming, rematched
-                )
+                existing_event = find_existing(key, rec)
                 venue_name = rec.get("venue_name", self.default_venue_name)
                 venue_address = rec.get("venue_address", "")
                 needs_geocode = existing_event is None or (
@@ -369,9 +378,7 @@ class BaseEventImportCommand(BaseCommand):
             and getattr(settings, "TRANSLATION_ENABLED", False)
         ):
             for key, rec in incoming.items():
-                existing_event = existing.get(key) or self._moved_event(
-                    rec, key[1], moved_index, incoming, rematched
-                )
+                existing_event = find_existing(key, rec)
                 description = rec.get("description", "")
                 if (
                     existing_event is not None
@@ -445,9 +452,17 @@ class BaseEventImportCommand(BaseCommand):
                     "submitted_by": system_user,
                 }
 
-                event = existing.get(key) or self._claim_moved_event(
-                    rec, start_dt_utc, moved_index, incoming, rematched
-                )
+                event = existing.get(key)
+                if event is None and key in rescheduled:
+                    event = existing[rescheduled[key]]
+                    rematched.add(rescheduled[key])
+                elif event is None:
+                    event = self._claim_moved_event(
+                        rec, start_dt_utc, moved_index, incoming, rematched
+                    )
+                if event is not None and key not in existing and not event.ical_uid:
+                    # The UID is derived from the key that's about to change.
+                    event.ical_uid = stable_uid(event)  # ty: ignore[invalid-assignment]
                 fields.update(
                     self._description_language_fields(
                         translations.get(key), event, fields["description"]
@@ -485,6 +500,9 @@ class BaseEventImportCommand(BaseCommand):
                                 self.stderr.write(
                                     f"  FAILED (update) {event_title}: {exc}"
                                 )
+                                # Its old start is no longer listed, so it
+                                # mustn't be kept there.
+                                rematched.discard(rescheduled.get(key, key))
                                 skipped += 1
                                 continue
                         updated += 1
@@ -502,6 +520,12 @@ class BaseEventImportCommand(BaseCommand):
                                 if image_name:
                                     event.image.name = image_name
                                     event.image_source_url = rec["image_url"]
+                                if Event.objects.filter(
+                                    ical_uid=stable_uid(event)
+                                ).exists():
+                                    # An event since moved off this start time
+                                    # still uses the UID derived from it.
+                                    event.ical_uid = f"{event.id}@pleskal.dk"  # ty: ignore[invalid-assignment]
                                 event.save()
                             self.stdout.write(
                                 self.style.SUCCESS(f"  CREATED  {rec['title'][:60]}")
@@ -575,6 +599,64 @@ class BaseEventImportCommand(BaseCommand):
         if event is not None and event.description != description:
             return DescriptionResult().as_fields()
         return {}
+
+    def _match_rescheduled(self, existing, incoming, moved_index) -> dict:
+        """Pair new dates with the existing events they replace.
+
+        Events are keyed by source URL and start, so a changed start (a venue
+        moving a show, or giving a time where only the date was known) reads
+        as one date gone and another added. Within one show (same source URL
+        and title), a gone and a new date are paired when they are the only
+        ones on their day, then when they are the only ones left at all;
+        anything less clear stays a deletion and a creation. Returns
+        {incoming key: existing key}.
+        """
+        now = timezone.now()
+        today = timezone.localdate(now)
+
+        def show(key, title):
+            return key[0], str(title).strip().casefold()
+
+        def day(key):
+            return timezone.localtime(key[1]).date()
+
+        new_dates: dict[tuple, list] = defaultdict(list)
+        moved_from = set()
+        for key, rec in incoming.items():
+            if key in existing or day(key) < today:
+                continue
+            moved = self._moved_event(rec, key[1], moved_index, incoming, set())
+            if moved is not None:
+                moved_from.add((str(moved.source_url), key[1]))
+            else:
+                new_dates[show(key, rec.get("title", ""))].append(key)
+
+        gone_dates: dict[tuple, list] = defaultdict(list)
+        for key, event in existing.items():
+            if key in incoming or key in moved_from:
+                continue
+            # Past dates drop out of a listing by themselves; only today's
+            # untimed one (00:00) can still be waiting for its time.
+            untimed_today = (
+                day(key) == today
+                and timezone.localtime(key[1]).time() == datetime.time.min
+            )
+            if key[1] >= now or untimed_today:
+                gone_dates[show(key, event.title)].append(key)
+
+        pairs = {}
+        for name, new in new_dates.items():
+            gone = gone_dates.get(name, [])
+            for new_key in list(new):
+                same_day_gone = [k for k in gone if day(k) == day(new_key)]
+                same_day_new = [k for k in new if day(k) == day(new_key)]
+                if len(same_day_gone) == 1 and len(same_day_new) == 1:
+                    pairs[new_key] = same_day_gone[0]
+                    gone.remove(same_day_gone[0])
+                    new.remove(new_key)
+            if len(gone) == 1 and len(new) == 1:
+                pairs[new[0]] = gone[0]
+        return pairs
 
     def _moved_event(
         self,
