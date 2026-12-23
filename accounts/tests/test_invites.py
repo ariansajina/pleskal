@@ -1,7 +1,9 @@
 from datetime import timedelta
+from unittest.mock import patch
 
 import pytest
 from django.core.cache import cache
+from django.db.models import QuerySet
 from django.test import Client
 from django.utils import timezone
 
@@ -140,6 +142,20 @@ class TestMyInvitesViewPost:
         assert ClaimCode.objects.filter(created_by=user).count() == 3
         # Second attempt in same month should be rejected
         logged_in_client.post("/accounts/invites/")
+        assert ClaimCode.objects.filter(created_by=user).count() == 3
+
+    def test_generate_locks_the_user_row(self, logged_in_client, user):
+        # A double submit must queue behind the first request, not race it.
+        with patch.object(
+            QuerySet, "select_for_update", autospec=True, side_effect=lambda qs: qs
+        ) as lock:
+            logged_in_client.post("/accounts/invites/")
+        assert lock.call_args.args[0].model is type(user)
+
+    def test_generate_retries_a_code_that_is_taken(self, logged_in_client, user):
+        codes = ["AAAA2222", "AAAA2222", "BBBB2222", "CCCC2222"]
+        with patch("accounts.views.generate_claim_code", side_effect=codes):
+            logged_in_client.post("/accounts/invites/")
         assert ClaimCode.objects.filter(created_by=user).count() == 3
 
     def test_generate_resets_next_month(self, logged_in_client, user):

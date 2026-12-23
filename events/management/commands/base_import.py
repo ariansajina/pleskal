@@ -22,7 +22,7 @@ import sentry_sdk
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.management.base import BaseCommand, CommandError
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from events.feeds import stable_uid
@@ -218,6 +218,48 @@ class BaseEventImportCommand(BaseCommand):
             help="Do not detect the language of or translate descriptions.",
         )
 
+    # Records the last run couldn't import, as "title: reason" lines. Read by
+    # run_scrapers for its summary.
+    failures: list[str]
+
+    def _record_failure(self, label: str, title: str, reason) -> None:
+        self.stderr.write(f"  {label} {title}: {reason}")
+        self.failures.append(f"{title}: {reason}")
+
+    def _report_failures(self) -> None:
+        """Tell Sentry which records were left out (no-op without a DSN).
+
+        Each failed record is skipped so the rest still import, which makes
+        the run look fine while events are missing from the calendar.
+        """
+        if not self.failures:
+            return
+        with sentry_sdk.new_scope() as scope:
+            scope.set_tag("scraper", self.external_source)
+            # One issue per source, whatever the count.
+            scope.fingerprint = ["import-failures", self.external_source]
+            scope.set_context("failures", {"events": self.failures[:20]})
+            sentry_sdk.capture_message(
+                f"{len(self.failures)} event(s) from '{self.external_source}' "
+                "could not be imported",
+                level="warning",
+            )
+
+    @staticmethod
+    def _already_listed(rec: dict, start, venue_name: str) -> bool:
+        """Whether the calendar already shows this very event.
+
+        Title, start and venue are unique, so an event someone posted by hand,
+        or that another source lists, blocks the scraped copy. That's a
+        duplicate rather than a missing event, unless the other one is a draft.
+        """
+        return Event.objects.filter(
+            title=rec["title"],
+            start_datetime=start,
+            venue_name=venue_name,
+            is_draft=False,
+        ).exists()
+
     def handle(self, *args, **options):
         from django.contrib.auth import get_user_model
 
@@ -230,6 +272,7 @@ class BaseEventImportCommand(BaseCommand):
         if not json_path.exists():
             raise CommandError(f"File not found: {json_path}")
 
+        self.failures = []
         dry_run = options["dry_run"]
         no_delete = options["no_delete"]
         force_delete = options["force_delete"]
@@ -252,7 +295,7 @@ class BaseEventImportCommand(BaseCommand):
         # Normalize start_datetime to UTC so keys match regardless of the
         # timezone offset in the scraped JSON vs. what Django stores in the DB.
         incoming: dict[tuple[str, datetime.datetime], dict] = {}
-        cancelled = 0
+        cancelled = malformed = 0
         for rec in records:
             # A cancelled event stays listed on the venue's site with a marked
             # title. Leaving it out of the incoming set keeps it off the
@@ -264,8 +307,12 @@ class BaseEventImportCommand(BaseCommand):
                 continue
             try:
                 start_dt_utc = _parse_dt(rec["start_datetime"]).astimezone(datetime.UTC)
-            except ValueError:
-                continue  # malformed records are handled during upsert
+            except ValueError as exc:
+                self._record_failure(
+                    "SKIP (bad datetime)", str(rec.get("title", "?")), exc
+                )
+                malformed += 1
+                continue
             key = (rec["source_url"], start_dt_utc)
             incoming[key] = rec
 
@@ -310,7 +357,7 @@ class BaseEventImportCommand(BaseCommand):
             return self._moved_event(rec, key[1], moved_index, incoming, rematched)
 
         created = updated = deleted = 0
-        skipped = cancelled
+        skipped = cancelled + malformed
 
         # ── Resolve images up front, outside any DB transaction ─────────────
         # Downloading + uploading images is network I/O (up to 20s per image);
@@ -401,8 +448,8 @@ class BaseEventImportCommand(BaseCommand):
                 # Validate field lengths first
                 is_valid, validation_error = _validate_field_lengths(rec, event_title)
                 if not is_valid:
-                    self.stderr.write(
-                        f"  SKIP (field length) {event_title}: {validation_error}"
+                    self._record_failure(
+                        "SKIP (field length)", event_title, validation_error
                     )
                     skipped += 1
                     continue
@@ -412,8 +459,8 @@ class BaseEventImportCommand(BaseCommand):
                 try:
                     validate_url_scheme(source_url)
                 except ValidationError:
-                    self.stderr.write(
-                        f"  SKIP (source_url scheme) {event_title}: {source_url[:100]}"
+                    self._record_failure(
+                        "SKIP (source_url scheme)", event_title, source_url[:100]
                     )
                     skipped += 1
                     continue
@@ -426,7 +473,7 @@ class BaseEventImportCommand(BaseCommand):
                         else None
                     )
                 except ValueError as exc:
-                    self.stderr.write(f"  SKIP (bad datetime) {event_title}: {exc}")
+                    self._record_failure("SKIP (bad datetime)", event_title, exc)
                     skipped += 1
                     continue
 
@@ -497,8 +544,8 @@ class BaseEventImportCommand(BaseCommand):
                                     )
                                 )
                             except Exception as exc:
-                                self.stderr.write(
-                                    f"  FAILED (update) {event_title}: {exc}"
+                                self._record_failure(
+                                    "FAILED (update)", event_title, exc
                                 )
                                 # Its old start is no longer listed, so it
                                 # mustn't be kept there.
@@ -531,7 +578,16 @@ class BaseEventImportCommand(BaseCommand):
                                 self.style.SUCCESS(f"  CREATED  {rec['title'][:60]}")
                             )
                         except Exception as exc:
-                            self.stderr.write(f"  FAILED (create) {event_title}: {exc}")
+                            if isinstance(exc, IntegrityError) and self._already_listed(
+                                rec, start_dt, fields["venue_name"]
+                            ):
+                                self.stdout.write(
+                                    f"  SKIP (already listed) {event_title}"
+                                )
+                            else:
+                                self._record_failure(
+                                    "FAILED (create)", event_title, exc
+                                )
                             skipped += 1
                             continue
                         imported.append(event)
@@ -582,6 +638,7 @@ class BaseEventImportCommand(BaseCommand):
             )
         else:
             self.stdout.write(self.style.SUCCESS(f"Done.  {summary}"))
+            self._report_failures()
 
     @staticmethod
     def _description_language_fields(

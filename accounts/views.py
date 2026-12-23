@@ -64,6 +64,8 @@ class AccountDeleteView(LoginRequiredMixin, ReauthRateLimitMixin, View):
         if form.cleaned_data["delete_posts"]:
             user.events.all().delete()
         else:
+            # Only their owner can open drafts, so without one they'd be stuck.
+            user.events.filter(is_draft=True).delete()
             user.events.update(submitted_by=None)
         logout(request)
         user.delete()
@@ -490,7 +492,11 @@ class MyInvitesView(LoginRequiredMixin, View):
             )
         return render(request, "accounts/my_invites.html", context)
 
+    @transaction.atomic
     def post(self, request):
+        # Lock the user's row, so a double submit waits here and then sees the
+        # first request's batch.
+        User.objects.select_for_update().get(pk=request.user.pk)
         if not self._can_generate(request.user):
             messages.warning(
                 request,
@@ -509,11 +515,12 @@ class MyInvitesView(LoginRequiredMixin, View):
             attempts += 1
             code = generate_claim_code()
             try:
-                ClaimCode.objects.create(
-                    code=code,
-                    expires_at=expires_at,
-                    created_by=request.user,
-                )
+                with transaction.atomic():
+                    ClaimCode.objects.create(
+                        code=code,
+                        expires_at=expires_at,
+                        created_by=request.user,
+                    )
                 codes.append(code)
             except IntegrityError:
                 continue

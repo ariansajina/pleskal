@@ -15,5 +15,6 @@ cd "$CLAUDE_PROJECT_DIR"
 # interpreter from .python-version with an up-to-date uv first.
 uvx uv@latest python install
 uv sync --dev
-npm install --no-audit --no-fund
+# ci, not install: an older npm would rewrite package-lock.json.
+npm ci --no-audit --no-fund
 uv run pre-commit install --install-hooks

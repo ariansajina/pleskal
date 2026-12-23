@@ -1,10 +1,13 @@
 """Tests for iCal and RSS feeds."""
 
+from unittest.mock import patch
+
 import pytest
 from django.urls import reverse
 from django.utils import timezone
 
 from accounts.tests.factories import UserFactory
+from events.feeds import _render_ical_feed
 from events.models import Event, EventCategory, FeedHit
 from events.tests.factories import EventFactory
 
@@ -555,6 +558,37 @@ class TestICalFeedCaching:
         assert _ical_feed_cache_key(["workshop"], []) != _ical_feed_cache_key([], [])
         client.get(reverse("event_ical_feed") + "?category=workshop")
         assert cache.get(_ical_feed_cache_key(["workshop"], [])) is not None
+
+    def test_unknown_publishers_share_one_empty_feed(self, client):
+        EventFactory.create(title="Some Event")
+        url = reverse("event_ical_feed")
+        with patch("events.feeds._render_ical_feed", wraps=_render_ical_feed) as render:
+            for slug in ("nobody", "no-one", "%00", "a%20b"):
+                resp = client.get(f"{url}?publisher={slug}")
+                assert resp.status_code == 200
+                assert b"BEGIN:VEVENT" not in resp.content
+        assert render.call_count == 1
+
+    def test_unknown_publisher_is_ignored_next_to_a_real_one(self, client):
+        user = UserFactory.create()
+        EventFactory.create(title="Real One", submitted_by=user)
+        url = f"{reverse('event_ical_feed')}?publisher={user.display_name_slug}"
+        first = client.get(url)
+        with patch("events.feeds._render_ical_feed") as render:
+            second = client.get(f"{url}&publisher=nobody")
+        render.assert_not_called()
+        assert b"Real One" in first.content
+        assert second.content == first.content
+
+    def test_only_uncached_builds_are_rate_limited(self, client, monkeypatch):
+        monkeypatch.setattr("events.feeds.ICAL_FEED_BUILDS_PER_MINUTE", 1)
+        monkeypatch.setattr("config.ratelimit.time.time", lambda: 1_000_000)
+        url = reverse("event_ical_feed")
+        assert client.get(url).status_code == 200
+        assert client.get(url).status_code == 200
+        blocked = client.get(f"{url}?category=workshop")
+        assert blocked.status_code == 429
+        assert blocked["Retry-After"] == "60"
 
     def test_sends_validators_and_max_age(self, client):
         resp = client.get(reverse("event_ical_feed"))

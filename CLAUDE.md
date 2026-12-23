@@ -92,6 +92,7 @@ accounts/
 
 analytics/
   models.py          # DailyCount (per-day counters), DailySalt + VisitorHash (today's unique-visitor dedupe, deleted at rollover)
+  management/commands/purge_old_stats.py  # Delete DailyCount rows older than ANALYTICS_RETENTION_DAYS (run by run_scrapers)
   middleware.py      # AnalyticsMiddleware: records page views, referrers, searches, filters, calendar downloads
   stats.py           # Read-side aggregation shared by the dashboard and weekly_digest
   views.py           # StatsDashboardView (/stats/, staff only)
@@ -102,6 +103,7 @@ config/
   ratelimit.py       # Cache-based RateLimitMixin
   cache.py           # DatabaseCache subclass: set() is one INSERT ... ON CONFLICT (no per-write COUNT(*); table size checked every 50 writes per process)
   db.py              # increment_counter() / insert_if_absent(): single-statement upserts (PostgreSQL + SQLite) for DailyCount, FeedHit, VisitorHash
+  slugs.py           # danish_slugify(): slugify() with æ/ø/å written as ae/oe/aa (event + publisher slugs; existing slugs are never rewritten)
   checks.py          # System check pleskal.W001: R2 media without a custom CDN_DOMAIN (or on *.r2.dev)
   middleware.py      # NoStoreForAuthenticatedMiddleware: `Cache-Control: no-store` on logged-in responses (kept out of browser + service-worker caches); AuthenticatedCSPMiddleware: logged-in responses get `SECURE_CSP_AUTHENTICATED` (no Ko-fi sources); EdgeCacheAnonymousMiddleware: `public, max-age=0, s-maxage=EDGE_CACHE_SECONDS` on anonymous cookieless HTML (off by default)
   pwa.py             # PWA endpoints: manifest, service worker, offline fallback page
@@ -199,7 +201,10 @@ uv run python manage.py run_scrapers --only hautscene --only sydhavnteater  # su
 # Weekly digest email
 uv run python manage.py weekly_digest
 
-# Event retention (also runs daily as the last step of run_scrapers)
+# Statistics retention (also runs daily as the last step of run_scrapers)
+uv run python manage.py purge_old_stats --dry-run
+
+# Event retention (also runs daily as a step of run_scrapers)
 uv run python manage.py purge_expired_events              # delete expired scraped events
 uv run python manage.py purge_expired_events --dry-run    # report counts only
 
@@ -295,6 +300,7 @@ uv run python manage.py import_events faar302 --skip-translation  # import witho
 | Resend verification email | POST | 5 req/hr | per IP (plus 3 emails/hr per address, silently) |
 | Claim code | POST | 5 req/hr | per IP |
 | Event list/search | GET | 120 req/min | per IP |
+| iCal feed, uncached builds only | GET | 30/min | per IP |
 | Event create | POST | 20 req/hr | per user |
 | Event update | POST | 20 req/min | per user |
 | Event duplicate | POST | 20 req/min | per user |
@@ -391,6 +397,8 @@ Wheelchair access of scraped events: `is_wheelchair_accessible` is a positive cl
 Retention: past events are counted from `end_datetime` (or `start_datetime` when there is no end). **Scraped** events (non-blank `external_source`) are deleted `SCRAPED_EVENT_RETENTION_DAYS` (default 90) after they end: `expired_events_q()` in `events/models.py` matches them and `purge_expired_events` deletes them daily (as a step of `run_scrapers`). **User-published** events, drafts included, are **never deleted**; `hidden_events_q()` drops them from the event list `USER_EVENT_HIDE_AFTER_DAYS` (default 730) after they end, and also hides expired scraped events before the purge runs. Detail pages stay reachable. The importer's stale deletion only touches **upcoming** events, since scrapers list only what's coming up and past events would otherwise vanish on every run.
 
 Upcoming vs past: listings (event list, publisher profile and directory counts, all-dates `.ics`) use `current_events_q()` / `past_events_q()` in `events/models.py`: an event is upcoming until it **ends** (without an end: until it starts, or all day when it's a 00:00 untimed placeholder). `Event.is_over()` is the per-instance version. Date filters match events *running* in the range, not only starting in it (one ending by `OVERNIGHT_END` on the first day belongs to the night before). An event that began before today and is still on is listed first, under "Ongoing" (`listing_day` in `events/views.py`).
+
+Failed imports: a record the importer can't save (bad data, a database error) is skipped so the rest still import, listed in `BaseEventImportCommand.failures`, shown in the `run_scrapers` summary and sent to Sentry as one warning per source. A record blocked by an already *published* event with the same title, start and venue is a duplicate, not a failure.
 
 Rescheduled scraped dates: the importer keys events by `(source_url, start)`. `_match_rescheduled` pairs a date gone from a show with a new one (same source URL and title; the only pair on that day, else the only pair left) and updates the event in place, so its URL and calendar UID survive.
 
@@ -512,8 +520,8 @@ Cookieless, server-side analytics: nothing is stored on or read from the visitor
 
 This repo ships `.claude/hooks/` + `.claude/settings.json` for remote/web sessions (gated on `CLAUDE_CODE_REMOTE=true`, no-op locally):
 
-- **`session-start.sh`** (`SessionStart`): installs the Python from `.python-version` (via `uvx uv@latest python install`, since the container ships no 3.14 and its own uv is too old to know current 3.14 releases), then runs `uv sync --dev`, `npm install`, and `pre-commit install --install-hooks`, so dependencies are ready without spending turns on setup.
-- **`pre-pr-check.sh`** (`PreToolUse`, matches `mcp__github__create_pull_request`): blocks PR creation while tracked files have uncommitted changes (the checks must run on what's pushed), then runs `pre-commit run --all-files` — ruff format, ruff check --fix, ty check, and the full `pytest -n 8` suite (see `.pre-commit-config.yaml`; about 2 minutes) — and blocks with the failure output until it's clean. When ruff rewrote files, commit and push those fixes before retrying.
+- **`session-start.sh`** (`SessionStart`): installs the Python from `.python-version` (via `uvx uv@latest python install`, since the container ships no 3.14 and its own uv is too old to know current 3.14 releases), then runs `uv sync --dev`, `npm ci` (never rewrites `package-lock.json`), and `pre-commit install --install-hooks`, so dependencies are ready without spending turns on setup.
+- **`pre-pr-check.sh`** (`PreToolUse`, matches `mcp__github__create_pull_request` and Bash commands that open a PR with `gh`): blocks PR creation while tracked files have uncommitted changes (the checks must run on what's pushed), then runs `pre-commit run --all-files` — ruff format, ruff check --fix, ty check, and the full `pytest -n 8` suite (see `.pre-commit-config.yaml`; about 2 minutes) — and blocks with the failure output until it's clean. When ruff rewrote files, commit and push those fixes before retrying.
 
 Project skills live in `.claude/skills/`: `run-pleskal` (run + smoke-test the app locally on SQLite: `driver.sh full` sets up, seeds a user + event, starts the dev server and checks health, home, search, detail, iCal feed and login) and `scraper-health` (samples 1–3 scraped events per active scraper from the live site, compares them with the venues' pages, checks start times for time-zone shifts (against the teaterbilletter.dk API for the venues scraped from it, and against the clock times on each source page), and reports a Healthy / Needs work / Unhealthy table; meant to run as a periodic routine; evidence gathered by `collect.py`, which reads public pages only and never the feeds, so FeedHit counts stay clean).
 
@@ -567,6 +575,7 @@ See `.env.example` for the full list. Key variables:
 | `SITE_NAME` | Site name for allauth |
 | `RAILWAY_PUBLIC_DOMAIN` | Auto-set by Railway |
 | `ANALYTICS_ENABLED` | Toggle cookieless page-view counting (default: `true`; `conftest.py` disables it, `analytics/tests/` re-enable it) |
+| `ANALYTICS_RETENTION_DAYS` | Days `DailyCount` rows are kept before `purge_old_stats` deletes them (default: 365, as the privacy page says) |
 | `GEOCODING_ENABLED` | Toggle Nominatim calls in `Event.save()` (default: `false` in DEBUG, `true` otherwise) |
 | `GEOCODING_USER_AGENT` | User-Agent string sent to Nominatim (required by their policy) |
 | `TRANSLATION_ENABLED` | Toggle language detection + translation of scraped descriptions (default: `false` in DEBUG, `true` otherwise; `conftest.py` disables it) |
@@ -586,7 +595,7 @@ See `.env.example` for the full list. Key variables:
 
 - **Platform:** Railway. The production environment runs app services (deployed from this repo) plus a managed database:
   - **web-service** (`railway.toml`): gunicorn (`--workers 2 --threads 4`, see `Dockerfile` `CMD`), public domain `pleskal.dk`, `migrate --noinput && createcachetable` as preDeploy, `/health/` healthcheck, `restartPolicyType = ON_FAILURE`
-  - **scrape-cron** (`railway.scrape-cron.toml`): scheduled cron running `python manage.py run_scrapers` (scrape + import, geocoding backfill, translation backfill, thumbnail backfill, retention purge), `restartPolicyType = NEVER`
+  - **scrape-cron** (`railway.scrape-cron.toml`): scheduled cron running `python manage.py run_scrapers` (scrape + import, geocoding backfill, translation backfill, thumbnail backfill, retention purge, statistics purge), `restartPolicyType = NEVER`
   - **backup-cron** (`railway.backup-cron.toml`): scheduled cron running `python scripts/backup_db.py`, `restartPolicyType = NEVER`
   - **digest-cron** (`railway.digest-cron.toml`): scheduled cron running `python manage.py weekly_digest`, `restartPolicyType = NEVER`. Set up manually per `deployment-notes.md` (not wired into `deploy-production.yml`, unlike the other two crons, since that requires a Railway service ID secret to be provisioned first)
   - **Postgres**: Railway managed PostgreSQL 16, backed by a persistent `postgres-volume`

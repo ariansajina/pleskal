@@ -7,6 +7,7 @@ import zlib
 
 from django.contrib.syndication.views import Feed
 from django.core.cache import cache
+from django.core.validators import slug_re
 from django.db.models import Q
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
@@ -16,6 +17,9 @@ from django.utils.http import http_date
 from django.views import View
 from icalendar import Calendar
 from icalendar import Event as ICalEvent
+
+from accounts.models import User
+from config.ratelimit import check_rate_limit, get_client_ip
 
 from .models import Event, EventCategory, FeedHit, current_events_q
 
@@ -185,6 +189,31 @@ class EventRSSFeed(Feed):
 # next to their own polling interval (the feed asks for a daily refresh).
 ICAL_FEED_CACHE_SECONDS = 5 * 60
 _ICAL_FEED_CACHE_PREFIX = "feed:ical:"
+# Feeds one client may have *built* per minute. Cached ones don't count, so
+# calendar services polling for many subscribers from one address aren't held
+# back; it only stops someone cycling through filter combinations, each of
+# which costs a render and a cache row.
+ICAL_FEED_BUILDS_PER_MINUTE = 30
+
+# Stands for publishers that don't exist: not a possible slug, so it matches no
+# event, and the feed stays empty rather than falling back to every event.
+_UNKNOWN_PUBLISHER = "!"
+
+
+def _known_publishers(slugs: list[str]) -> list[str]:
+    """*slugs* without the ones no publisher has (sorted, deduplicated).
+
+    Made-up slugs would otherwise each get a feed and a cache entry.
+    """
+    if not slugs:
+        return []
+    candidates = {s for s in slugs if slug_re.match(s)}
+    known = set(
+        User.objects.filter(display_name_slug__in=candidates).values_list(
+            "display_name_slug", flat=True
+        )
+    )
+    return sorted(known | (candidates & {"community"})) or [_UNKNOWN_PUBLISHER]
 
 
 def _ical_feed_cache_key(categories: list[str], publisher_slugs: list[str]) -> str:
@@ -241,11 +270,21 @@ class EventICalFeed(View):
     def get(self, request):
         FeedHit.record(FeedHit.ICAL)
         categories = request.GET.getlist("category")
-        publisher_slugs = request.GET.getlist("publisher")
+        publisher_slugs = _known_publishers(request.GET.getlist("publisher"))
 
         key = _ical_feed_cache_key(categories, publisher_slugs)
         cached = cache.get(key)
         if cached is None:
+            if check_rate_limit(
+                f"rl:ical_feed_build:{get_client_ip(request)}",
+                ICAL_FEED_BUILDS_PER_MINUTE,
+                60,
+            ):
+                return HttpResponse(
+                    "Too many requests. Please try again later.",
+                    status=429,
+                    headers={"Retry-After": "60"},
+                )
             content = _render_ical_feed(categories, publisher_slugs)
             etag = f'"{hashlib.sha256(content).hexdigest()[:32]}"'
             # Whole seconds: Last-Modified has no finer resolution.

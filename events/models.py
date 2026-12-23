@@ -10,7 +10,8 @@ from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.db import models
 from django.templatetags.static import static
 from django.utils import timezone
-from django.utils.text import slugify
+
+from config.slugs import danish_slugify
 
 from .limits import (
     MAX_PRICE_NOTE_LENGTH,
@@ -340,7 +341,7 @@ class Event(models.Model):
         # Reserve room for "-<4 hex chars>" so a colliding slug never exceeds
         # the slug column's max_length.
         suffix_room = 5
-        base_slug = slugify(self.title)[: MAX_SLUG_LENGTH - suffix_room]
+        base_slug = danish_slugify(self.title)[: MAX_SLUG_LENGTH - suffix_room]
         if not base_slug:
             base_slug = "event"
         slug = base_slug

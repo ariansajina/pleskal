@@ -7,7 +7,8 @@ from django.contrib.auth.models import AbstractBaseUser, PermissionsMixin
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import models
 from django.utils import timezone
-from django.utils.text import slugify
+
+from config.slugs import danish_slugify
 
 from .managers import UserManager
 
@@ -43,7 +44,8 @@ class User(AbstractBaseUser, PermissionsMixin):
     def save(self, *args, **kwargs):
         if not self.display_name_slug:
             base = (
-                slugify(self.display_name)
+                # Leaves room for the uniqueness counter: æ/ø/å become two letters.
+                danish_slugify(self.display_name)[:100].strip("-")
                 if self.display_name
                 else f"user-{secrets.token_hex(4)}"
             )
