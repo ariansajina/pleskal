@@ -10,7 +10,8 @@ from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.db import models
 from django.templatetags.static import static
 from django.utils import timezone
-from django.utils.text import slugify
+
+from config.slugs import danish_slugify
 
 from .limits import (
     MAX_PRICE_NOTE_LENGTH,
@@ -93,6 +94,38 @@ def hidden_events_q(now=None) -> models.Q:
     now = now or timezone.now()
     return expired_events_q(now) | (
         ~_SCRAPED & _ended_before(now, settings.USER_EVENT_HIDE_AFTER_DAYS)
+    )
+
+
+def _untimed_today(now) -> models.Q:
+    """Events dated today with no time known (a scraper's 00:00 placeholder,
+    without an end): on until the day is over, not over since midnight."""
+    midnight = timezone.localtime(now).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    return models.Q(start_datetime=midnight, end_datetime__isnull=True)
+
+
+def current_events_q(now=None) -> models.Q:
+    """Upcoming events and ones still running: what listings call upcoming.
+
+    An event with no end time counts as over once it starts, except an
+    untimed one (see _untimed_today). Exact complement of past_events_q.
+    """
+    now = now or timezone.now()
+    return (
+        models.Q(start_datetime__gte=now)
+        | models.Q(end_datetime__gt=now)
+        | _untimed_today(now)
+    )
+
+
+def past_events_q(now=None) -> models.Q:
+    """Events that are over; exact complement of current_events_q."""
+    now = now or timezone.now()
+    return models.Q(start_datetime__lt=now) & (
+        models.Q(end_datetime__lte=now)
+        | (models.Q(end_datetime__isnull=True) & ~_untimed_today(now))
     )
 
 
@@ -216,6 +249,12 @@ class Event(models.Model):
         validators=[validate_url_scheme],
     )
     external_source = models.CharField(max_length=100, blank=True)
+    # Scraped events only: the iCal UID to keep using after the importer changed
+    # what it is otherwise derived from (source URL, start time); blank until
+    # then. See events.feeds.stable_uid.
+    ical_uid = models.CharField(
+        max_length=100, blank=True, default="", db_default="", editable=False
+    )
     latitude = models.FloatField(blank=True, null=True)
     longitude = models.FloatField(blank=True, null=True)
     submitted_by = models.ForeignKey(
@@ -302,7 +341,7 @@ class Event(models.Model):
         # Reserve room for "-<4 hex chars>" so a colliding slug never exceeds
         # the slug column's max_length.
         suffix_room = 5
-        base_slug = slugify(self.title)[: MAX_SLUG_LENGTH - suffix_room]
+        base_slug = danish_slugify(self.title)[: MAX_SLUG_LENGTH - suffix_room]
         if not base_slug:
             base_slug = "event"
         slug = base_slug
@@ -389,6 +428,18 @@ class Event(models.Model):
             return False
         next_day = end.date() == start.date() + datetime.timedelta(days=1)
         return not (next_day and end.time() <= OVERNIGHT_END)
+
+    def is_over(self, now: datetime.datetime | None = None) -> bool:
+        """Whether the event is past, by the same rule as past_events_q."""
+        now = now or timezone.now()
+        start = cast(datetime.datetime, self.start_datetime)
+        if start >= now:
+            return False
+        if self.end_datetime:
+            return cast(datetime.datetime, self.end_datetime) <= now
+        local_start, local_now = timezone.localtime(start), timezone.localtime(now)
+        untimed = local_start.time() == datetime.time.min
+        return not (untimed and local_start.date() == local_now.date())
 
     @property
     def local_start_date(self):

@@ -27,6 +27,7 @@ from django.core.management.base import BaseCommand
 from django.utils import timezone
 
 from config.cron_monitoring import cron_monitor
+from events.management.commands.import_events import Command as ImportCommand
 from scrapers.registry import SOURCES, ScraperSource
 
 log = logging.getLogger(__name__)
@@ -193,10 +194,13 @@ class Command(BaseCommand):
                 if skip_translation:
                     import_kwargs["skip_translation"] = True
 
-                call_command("import_events", name, **import_kwargs)
+                importer = ImportCommand()
+                call_command(importer, name, **import_kwargs)
 
                 elapsed = time.monotonic() - t0
                 msg = f"{len(events)} events, {elapsed:.1f}s"
+                if importer.failures:
+                    msg += f", {len(importer.failures)} NOT IMPORTED (see above)"
                 results.append((name, True, msg))
                 self.stdout.write(self.style.SUCCESS(f"{name} done ({msg})"))
 
@@ -283,6 +287,18 @@ class Command(BaseCommand):
                 self.style.ERROR(
                     f"purge_expired_events FAILED:\n{traceback.format_exc()}"
                 )
+            )
+
+        # ── Statistics retention ──────────────────────────────────────────
+        # Delete daily counters older than ANALYTICS_RETENTION_DAYS.
+        self.stdout.write("")
+        self.stdout.write(self.style.HTTP_INFO("Purging old statistics..."))
+        try:
+            call_command("purge_old_stats", dry_run=dry_run)
+        except Exception as exc:
+            self._report_to_sentry(exc, "purge_old_stats")
+            self.stderr.write(
+                self.style.ERROR(f"purge_old_stats FAILED:\n{traceback.format_exc()}")
             )
 
         # ── Summary ────────────────────────────────────────────────────

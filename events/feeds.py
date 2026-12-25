@@ -1,11 +1,13 @@
 """iCal and RSS feed views for upcoming events."""
 
+import datetime
 import hashlib
 import re
 import zlib
 
 from django.contrib.syndication.views import Feed
 from django.core.cache import cache
+from django.core.validators import slug_re
 from django.db.models import Q
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
@@ -16,7 +18,10 @@ from django.views import View
 from icalendar import Calendar
 from icalendar import Event as ICalEvent
 
-from .models import Event, EventCategory, FeedHit
+from accounts.models import User
+from config.ratelimit import check_rate_limit, get_client_ip
+
+from .models import Event, EventCategory, FeedHit, current_events_q
 
 ICAL_CONTENT_TYPE = "text/calendar; charset=utf-8"
 
@@ -79,7 +84,7 @@ def _upcoming_qs(
     return qs
 
 
-def _stable_uid(event: Event) -> str:
+def stable_uid(event: Event) -> str:
     """Return an iCal UID that survives the importer's delete+recreate cycle.
 
     Scraped events are matched for upsert/deletion on
@@ -90,9 +95,17 @@ def _stable_uid(event: Event) -> str:
     key instead keeps it stable across that cycle. User-submitted events
     (blank external_source) aren't subject to delete+recreate, so the DB UUID
     remains a fine, unique UID for them.
+
+    When the importer changes part of that key on an existing event (a new
+    start time or source URL), it first stores the UID in ``ical_uid``, so
+    subscribers see the event move instead of a second one appear.
     """
+    if event.ical_uid:
+        return str(event.ical_uid)
     if event.external_source and event.source_url:
-        start_iso = event.start_datetime.isoformat()  # ty: ignore[missing-attribute]
+        # In UTC, as loaded from the database, whatever offset it was set with.
+        start = event.start_datetime.astimezone(datetime.UTC)  # ty: ignore[missing-attribute]
+        start_iso = start.isoformat()
         basis = f"{event.external_source}|{event.source_url}|{start_iso}"
         digest = hashlib.sha1(basis.encode(), usedforsecurity=False).hexdigest()
         return f"{digest}@pleskal.dk"
@@ -102,7 +115,7 @@ def _stable_uid(event: Event) -> str:
 def _build_vevent(event: Event) -> ICalEvent:
     """Build an iCalendar VEVENT component from an Event instance."""
     vevent = ICalEvent()
-    vevent.add("uid", _stable_uid(event))
+    vevent.add("uid", stable_uid(event))
     # DTSTAMP is REQUIRED by RFC 5545; LAST-MODIFIED lets clients spot edits.
     vevent.add("dtstamp", event.updated_at)
     vevent.add("last-modified", event.updated_at)
@@ -176,6 +189,31 @@ class EventRSSFeed(Feed):
 # next to their own polling interval (the feed asks for a daily refresh).
 ICAL_FEED_CACHE_SECONDS = 5 * 60
 _ICAL_FEED_CACHE_PREFIX = "feed:ical:"
+# Feeds one client may have *built* per minute. Cached ones don't count, so
+# calendar services polling for many subscribers from one address aren't held
+# back; it only stops someone cycling through filter combinations, each of
+# which costs a render and a cache row.
+ICAL_FEED_BUILDS_PER_MINUTE = 30
+
+# Stands for publishers that don't exist: not a possible slug, so it matches no
+# event, and the feed stays empty rather than falling back to every event.
+_UNKNOWN_PUBLISHER = "!"
+
+
+def _known_publishers(slugs: list[str]) -> list[str]:
+    """*slugs* without the ones no publisher has (sorted, deduplicated).
+
+    Made-up slugs would otherwise each get a feed and a cache entry.
+    """
+    if not slugs:
+        return []
+    candidates = {s for s in slugs if slug_re.match(s)}
+    known = set(
+        User.objects.filter(display_name_slug__in=candidates).values_list(
+            "display_name_slug", flat=True
+        )
+    )
+    return sorted(known | (candidates & {"community"})) or [_UNKNOWN_PUBLISHER]
 
 
 def _ical_feed_cache_key(categories: list[str], publisher_slugs: list[str]) -> str:
@@ -232,11 +270,21 @@ class EventICalFeed(View):
     def get(self, request):
         FeedHit.record(FeedHit.ICAL)
         categories = request.GET.getlist("category")
-        publisher_slugs = request.GET.getlist("publisher")
+        publisher_slugs = _known_publishers(request.GET.getlist("publisher"))
 
         key = _ical_feed_cache_key(categories, publisher_slugs)
         cached = cache.get(key)
         if cached is None:
+            if check_rate_limit(
+                f"rl:ical_feed_build:{get_client_ip(request)}",
+                ICAL_FEED_BUILDS_PER_MINUTE,
+                60,
+            ):
+                return HttpResponse(
+                    "Too many requests. Please try again later.",
+                    status=429,
+                    headers={"Retry-After": "60"},
+                )
             content = _render_ical_feed(categories, publisher_slugs)
             etag = f'"{hashlib.sha256(content).hexdigest()[:32]}"'
             # Whole seconds: Last-Modified has no finer resolution.
@@ -310,9 +358,7 @@ class EventICalSeriesView(View):
             Event, slug=slug, is_draft=False, series__isnull=False
         )
         dates = Event.objects.filter(
-            series_id=event.series_id,
-            is_draft=False,
-            start_datetime__gte=timezone.now(),
+            current_events_q(), series_id=event.series_id, is_draft=False
         ).order_by("start_datetime", "id")
 
         cal = _new_calendar()

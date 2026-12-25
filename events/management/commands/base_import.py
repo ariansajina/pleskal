@@ -15,15 +15,17 @@ import json
 import math
 import os
 import urllib.request
+from collections import defaultdict
 from pathlib import Path
 
 import sentry_sdk
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.management.base import BaseCommand, CommandError
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 
+from events.feeds import stable_uid
 from events.geocoding import geocode
 from events.models import (
     MAX_PRICE_NOTE_LENGTH,
@@ -216,6 +218,48 @@ class BaseEventImportCommand(BaseCommand):
             help="Do not detect the language of or translate descriptions.",
         )
 
+    # Records the last run couldn't import, as "title: reason" lines. Read by
+    # run_scrapers for its summary.
+    failures: list[str]
+
+    def _record_failure(self, label: str, title: str, reason) -> None:
+        self.stderr.write(f"  {label} {title}: {reason}")
+        self.failures.append(f"{title}: {reason}")
+
+    def _report_failures(self) -> None:
+        """Tell Sentry which records were left out (no-op without a DSN).
+
+        Each failed record is skipped so the rest still import, which makes
+        the run look fine while events are missing from the calendar.
+        """
+        if not self.failures:
+            return
+        with sentry_sdk.new_scope() as scope:
+            scope.set_tag("scraper", self.external_source)
+            # One issue per source, whatever the count.
+            scope.fingerprint = ["import-failures", self.external_source]
+            scope.set_context("failures", {"events": self.failures[:20]})
+            sentry_sdk.capture_message(
+                f"{len(self.failures)} event(s) from '{self.external_source}' "
+                "could not be imported",
+                level="warning",
+            )
+
+    @staticmethod
+    def _already_listed(rec: dict, start, venue_name: str) -> bool:
+        """Whether the calendar already shows this very event.
+
+        Title, start and venue are unique, so an event someone posted by hand,
+        or that another source lists, blocks the scraped copy. That's a
+        duplicate rather than a missing event, unless the other one is a draft.
+        """
+        return Event.objects.filter(
+            title=rec["title"],
+            start_datetime=start,
+            venue_name=venue_name,
+            is_draft=False,
+        ).exists()
+
     def handle(self, *args, **options):
         from django.contrib.auth import get_user_model
 
@@ -228,6 +272,7 @@ class BaseEventImportCommand(BaseCommand):
         if not json_path.exists():
             raise CommandError(f"File not found: {json_path}")
 
+        self.failures = []
         dry_run = options["dry_run"]
         no_delete = options["no_delete"]
         force_delete = options["force_delete"]
@@ -250,7 +295,7 @@ class BaseEventImportCommand(BaseCommand):
         # Normalize start_datetime to UTC so keys match regardless of the
         # timezone offset in the scraped JSON vs. what Django stores in the DB.
         incoming: dict[tuple[str, datetime.datetime], dict] = {}
-        cancelled = 0
+        cancelled = malformed = 0
         for rec in records:
             # A cancelled event stays listed on the venue's site with a marked
             # title. Leaving it out of the incoming set keeps it off the
@@ -262,8 +307,12 @@ class BaseEventImportCommand(BaseCommand):
                 continue
             try:
                 start_dt_utc = _parse_dt(rec["start_datetime"]).astimezone(datetime.UTC)
-            except ValueError:
-                continue  # malformed records are handled during upsert
+            except ValueError as exc:
+                self._record_failure(
+                    "SKIP (bad datetime)", str(rec.get("title", "?")), exc
+                )
+                malformed += 1
+                continue
             key = (rec["source_url"], start_dt_utc)
             incoming[key] = rec
 
@@ -296,8 +345,19 @@ class BaseEventImportCommand(BaseCommand):
         # deletion so the event isn't deleted right after being updated.
         rematched: set[tuple[str, datetime.datetime]] = set()
 
+        # Dates whose start changed at the source: the existing event is
+        # updated, keeping its URL, instead of being deleted and recreated.
+        rescheduled = self._match_rescheduled(existing, incoming, moved_index)
+
+        def find_existing(key, rec) -> Event | None:
+            if key in existing:
+                return existing[key]
+            if key in rescheduled:
+                return existing[rescheduled[key]]
+            return self._moved_event(rec, key[1], moved_index, incoming, rematched)
+
         created = updated = deleted = 0
-        skipped = cancelled
+        skipped = cancelled + malformed
 
         # ── Resolve images up front, outside any DB transaction ─────────────
         # Downloading + uploading images is network I/O (up to 20s per image);
@@ -314,9 +374,7 @@ class BaseEventImportCommand(BaseCommand):
         resolved_images: dict[str, str | None] = {}
         if not dry_run and not skip_images:
             for key, rec in incoming.items():
-                existing_event = existing.get(key) or self._moved_event(
-                    rec, key[1], moved_index, incoming, rematched
-                )
+                existing_event = find_existing(key, rec)
                 image_url = rec.get("image_url", "")
                 if not image_url or (
                     existing_event is not None
@@ -341,9 +399,7 @@ class BaseEventImportCommand(BaseCommand):
         if not dry_run and getattr(settings, "GEOCODING_ENABLED", True):
             geocode_queries: set[str] = set()
             for key, rec in incoming.items():
-                existing_event = existing.get(key) or self._moved_event(
-                    rec, key[1], moved_index, incoming, rematched
-                )
+                existing_event = find_existing(key, rec)
                 venue_name = rec.get("venue_name", self.default_venue_name)
                 venue_address = rec.get("venue_address", "")
                 needs_geocode = existing_event is None or (
@@ -369,9 +425,7 @@ class BaseEventImportCommand(BaseCommand):
             and getattr(settings, "TRANSLATION_ENABLED", False)
         ):
             for key, rec in incoming.items():
-                existing_event = existing.get(key) or self._moved_event(
-                    rec, key[1], moved_index, incoming, rematched
-                )
+                existing_event = find_existing(key, rec)
                 description = rec.get("description", "")
                 if (
                     existing_event is not None
@@ -394,8 +448,8 @@ class BaseEventImportCommand(BaseCommand):
                 # Validate field lengths first
                 is_valid, validation_error = _validate_field_lengths(rec, event_title)
                 if not is_valid:
-                    self.stderr.write(
-                        f"  SKIP (field length) {event_title}: {validation_error}"
+                    self._record_failure(
+                        "SKIP (field length)", event_title, validation_error
                     )
                     skipped += 1
                     continue
@@ -405,8 +459,8 @@ class BaseEventImportCommand(BaseCommand):
                 try:
                     validate_url_scheme(source_url)
                 except ValidationError:
-                    self.stderr.write(
-                        f"  SKIP (source_url scheme) {event_title}: {source_url[:100]}"
+                    self._record_failure(
+                        "SKIP (source_url scheme)", event_title, source_url[:100]
                     )
                     skipped += 1
                     continue
@@ -419,7 +473,7 @@ class BaseEventImportCommand(BaseCommand):
                         else None
                     )
                 except ValueError as exc:
-                    self.stderr.write(f"  SKIP (bad datetime) {event_title}: {exc}")
+                    self._record_failure("SKIP (bad datetime)", event_title, exc)
                     skipped += 1
                     continue
 
@@ -445,9 +499,17 @@ class BaseEventImportCommand(BaseCommand):
                     "submitted_by": system_user,
                 }
 
-                event = existing.get(key) or self._claim_moved_event(
-                    rec, start_dt_utc, moved_index, incoming, rematched
-                )
+                event = existing.get(key)
+                if event is None and key in rescheduled:
+                    event = existing[rescheduled[key]]
+                    rematched.add(rescheduled[key])
+                elif event is None:
+                    event = self._claim_moved_event(
+                        rec, start_dt_utc, moved_index, incoming, rematched
+                    )
+                if event is not None and key not in existing and not event.ical_uid:
+                    # The UID is derived from the key that's about to change.
+                    event.ical_uid = stable_uid(event)  # ty: ignore[invalid-assignment]
                 fields.update(
                     self._description_language_fields(
                         translations.get(key), event, fields["description"]
@@ -482,9 +544,12 @@ class BaseEventImportCommand(BaseCommand):
                                     )
                                 )
                             except Exception as exc:
-                                self.stderr.write(
-                                    f"  FAILED (update) {event_title}: {exc}"
+                                self._record_failure(
+                                    "FAILED (update)", event_title, exc
                                 )
+                                # Its old start is no longer listed, so it
+                                # mustn't be kept there.
+                                rematched.discard(rescheduled.get(key, key))
                                 skipped += 1
                                 continue
                         updated += 1
@@ -502,12 +567,27 @@ class BaseEventImportCommand(BaseCommand):
                                 if image_name:
                                     event.image.name = image_name
                                     event.image_source_url = rec["image_url"]
+                                if Event.objects.filter(
+                                    ical_uid=stable_uid(event)
+                                ).exists():
+                                    # An event since moved off this start time
+                                    # still uses the UID derived from it.
+                                    event.ical_uid = f"{event.id}@pleskal.dk"  # ty: ignore[invalid-assignment]
                                 event.save()
                             self.stdout.write(
                                 self.style.SUCCESS(f"  CREATED  {rec['title'][:60]}")
                             )
                         except Exception as exc:
-                            self.stderr.write(f"  FAILED (create) {event_title}: {exc}")
+                            if isinstance(exc, IntegrityError) and self._already_listed(
+                                rec, start_dt, fields["venue_name"]
+                            ):
+                                self.stdout.write(
+                                    f"  SKIP (already listed) {event_title}"
+                                )
+                            else:
+                                self._record_failure(
+                                    "FAILED (create)", event_title, exc
+                                )
                             skipped += 1
                             continue
                         imported.append(event)
@@ -558,6 +638,7 @@ class BaseEventImportCommand(BaseCommand):
             )
         else:
             self.stdout.write(self.style.SUCCESS(f"Done.  {summary}"))
+            self._report_failures()
 
     @staticmethod
     def _description_language_fields(
@@ -575,6 +656,64 @@ class BaseEventImportCommand(BaseCommand):
         if event is not None and event.description != description:
             return DescriptionResult().as_fields()
         return {}
+
+    def _match_rescheduled(self, existing, incoming, moved_index) -> dict:
+        """Pair new dates with the existing events they replace.
+
+        Events are keyed by source URL and start, so a changed start (a venue
+        moving a show, or giving a time where only the date was known) reads
+        as one date gone and another added. Within one show (same source URL
+        and title), a gone and a new date are paired when they are the only
+        ones on their day, then when they are the only ones left at all;
+        anything less clear stays a deletion and a creation. Returns
+        {incoming key: existing key}.
+        """
+        now = timezone.now()
+        today = timezone.localdate(now)
+
+        def show(key, title):
+            return key[0], str(title).strip().casefold()
+
+        def day(key):
+            return timezone.localtime(key[1]).date()
+
+        new_dates: dict[tuple, list] = defaultdict(list)
+        moved_from = set()
+        for key, rec in incoming.items():
+            if key in existing or day(key) < today:
+                continue
+            moved = self._moved_event(rec, key[1], moved_index, incoming, set())
+            if moved is not None:
+                moved_from.add((str(moved.source_url), key[1]))
+            else:
+                new_dates[show(key, rec.get("title", ""))].append(key)
+
+        gone_dates: dict[tuple, list] = defaultdict(list)
+        for key, event in existing.items():
+            if key in incoming or key in moved_from:
+                continue
+            # Past dates drop out of a listing by themselves; only today's
+            # untimed one (00:00) can still be waiting for its time.
+            untimed_today = (
+                day(key) == today
+                and timezone.localtime(key[1]).time() == datetime.time.min
+            )
+            if key[1] >= now or untimed_today:
+                gone_dates[show(key, event.title)].append(key)
+
+        pairs = {}
+        for name, new in new_dates.items():
+            gone = gone_dates.get(name, [])
+            for new_key in list(new):
+                same_day_gone = [k for k in gone if day(k) == day(new_key)]
+                same_day_new = [k for k in new if day(k) == day(new_key)]
+                if len(same_day_gone) == 1 and len(same_day_new) == 1:
+                    pairs[new_key] = same_day_gone[0]
+                    gone.remove(same_day_gone[0])
+                    new.remove(new_key)
+            if len(gone) == 1 and len(new) == 1:
+                pairs[new[0]] = gone[0]
+        return pairs
 
     def _moved_event(
         self,

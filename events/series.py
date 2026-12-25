@@ -746,7 +746,12 @@ def series_context(event: Event, user) -> dict | None:
         occurrences = occurrences.filter(Q(is_draft=False) | Q(pk=event.pk))
     occurrences = list(
         occurrences.order_by("start_datetime", "id").only(
-            "slug", "start_datetime", "venue_name", "is_draft", "series_id"
+            "slug",
+            "start_datetime",
+            "end_datetime",
+            "venue_name",
+            "is_draft",
+            "series_id",
         )
     )
     if len(occurrences) < 2:
@@ -768,7 +773,7 @@ def series_context(event: Event, user) -> dict | None:
                 "occurrences": dated,
                 "new_month": (day.year, day.month) != month,
                 "is_current": is_current,
-                "is_past": all(o.start_datetime < now for o in dated),
+                "is_past": all(o.is_over(now) for o in dated),
             }
         )
         month = (day.year, day.month)

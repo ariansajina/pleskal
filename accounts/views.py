@@ -1,3 +1,4 @@
+import hashlib
 import logging
 from datetime import timedelta
 
@@ -9,12 +10,14 @@ from django.contrib.auth.forms import PasswordChangeForm
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Q
+from django.db.models import Count, OuterRef, Subquery
+from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views import View
 
-from config.ratelimit import RateLimitMixin, get_client_ip
+from config.ratelimit import RateLimitMixin, check_rate_limit, get_client_ip
+from events.models import Event, current_events_q, past_events_q
 from events.structured_data import publisher_jsonld
 
 from .forms import (
@@ -23,6 +26,7 @@ from .forms import (
     ClaimRegisterForm,
     CustomAuthenticationForm,
     ProfileForm,
+    ResendVerificationForm,
 )
 from .models import ClaimCode, generate_claim_code
 
@@ -60,6 +64,8 @@ class AccountDeleteView(LoginRequiredMixin, ReauthRateLimitMixin, View):
         if form.cleaned_data["delete_posts"]:
             user.events.all().delete()
         else:
+            # Only their owner can open drafts, so without one they'd be stuck.
+            user.events.filter(is_draft=True).delete()
             user.events.update(submitted_by=None)
         logout(request)
         user.delete()
@@ -172,10 +178,64 @@ class RateLimitedLoginView(RateLimitMixin, auth_views.LoginView):
             messages.error(
                 self.request,
                 "Please verify your email address before logging in. "
-                "Check your inbox for the verification link.",
+                "Check your inbox for the verification link, or request a new "
+                "one below.",
             )
             return self.form_invalid(form)
         return super().form_valid(form)
+
+
+class ResendVerificationView(RateLimitMixin, View):
+    """Email a new verification link to an address that isn't verified yet.
+
+    The way out for someone whose first email got lost or whose link expired:
+    their claim code is spent and they can't log in. The answer is the same
+    whatever the address, so it doesn't reveal who has an account.
+    """
+
+    rate_limit_key = "resend_verification"
+    rate_limit_limit = 5
+    rate_limit_window = 3600
+
+    # Per address too, so nobody's inbox can be flooded from several IPs.
+    emails_per_address = 3
+
+    template_name = "accounts/resend_verification.html"
+
+    def get(self, request):
+        return render(request, self.template_name, {"form": ResendVerificationForm()})
+
+    def post(self, request):
+        form = ResendVerificationForm(request.POST)
+        if not form.is_valid():
+            return render(request, self.template_name, {"form": form})
+        self._resend(request, form.cleaned_data["email"])
+        messages.info(
+            request,
+            "If that address has an account waiting to be verified, we've sent "
+            "it a new link. If you can't find it, also check the spam folder.",
+        )
+        return redirect("login")
+
+    def _resend(self, request, email: str) -> None:
+        from allauth.account.models import EmailAddress
+
+        address = EmailAddress.objects.filter(
+            email__iexact=email, verified=False, user__is_active=True
+        ).first()
+        if address is None:
+            return
+        digest = hashlib.sha256(address.email.lower().encode()).hexdigest()
+        if check_rate_limit(
+            f"rl:resend_verification:address:{digest}",
+            self.emails_per_address,
+            self.rate_limit_window,
+        ):
+            return
+        try:
+            address.send_confirmation(request)
+        except Exception:
+            logger.exception("Could not send a verification email")
 
 
 class RateLimitedPasswordResetView(RateLimitMixin, auth_views.PasswordResetView):
@@ -189,9 +249,17 @@ class RateLimitedPasswordResetView(RateLimitMixin, auth_views.PasswordResetView)
 
 class PublisherListView(View):
     def get(self, request):
-        upcoming = Q(events__is_draft=False, events__start_datetime__gte=timezone.now())
+        upcoming = (
+            Event.objects.filter(
+                current_events_q(), submitted_by=OuterRef("pk"), is_draft=False
+            )
+            .order_by()
+            .values("submitted_by")
+            .annotate(n=Count("pk"))
+            .values("n")
+        )
         publishers = User.objects.publishers().annotate(
-            upcoming_count=Count("events", filter=upcoming)
+            upcoming_count=Coalesce(Subquery(upcoming), 0)
         )
         return render(
             request, "accounts/publisher_list.html", {"publishers": publishers}
@@ -203,7 +271,6 @@ PUBLISHER_EVENTS_PER_PAGE = 30
 
 class PublisherProfileView(View):
     def get(self, request, slug):
-        from events.models import Event
         from events.series import attach_series_cards, first_per_series
         from events.views import UNUSED_LISTING_FIELDS
 
@@ -219,12 +286,12 @@ class PublisherProfileView(View):
         now = timezone.now()
         # A series is listed once: at its next date (its latest for past).
         if show_past:
-            dated = qs.filter(start_datetime__lt=now)
+            dated = qs.filter(past_events_q(now))
             qs = first_per_series(dated, descending=True).order_by(
                 "-start_datetime", "-id"
             )
         else:
-            dated = qs.filter(start_datetime__gte=now)
+            dated = qs.filter(current_events_q(now))
             qs = first_per_series(dated).order_by("start_datetime", "id")
         # Paginated, without the (long) description columns the cards never
         # read: a scraper account can have hundreds of upcoming events.
@@ -325,6 +392,8 @@ class ClaimRegisterView(View):
         if not form.is_valid():
             return render(request, "accounts/register.html", {"form": form})
 
+        from allauth.account.models import EmailAddress
+
         # Re-check code validity inside a transaction to prevent races
         try:
             with transaction.atomic():
@@ -347,6 +416,13 @@ class ClaimRegisterView(View):
                 claim_code.claimed_by = user
                 claim_code.claimed_at = timezone.now()
                 claim_code.save(update_fields=["claimed_by", "claimed_at"])
+
+                email_address = EmailAddress.objects.create(
+                    user=user,
+                    email=user.email,
+                    primary=True,
+                    verified=False,
+                )
         except Exception:
             logger.exception("Error during claim registration")
             messages.error(request, "Something went wrong. Please try again.")
@@ -354,16 +430,19 @@ class ClaimRegisterView(View):
 
         request.session.pop("claim_code", None)
 
-        # Trigger allauth email verification before allowing login.
-        from allauth.account.models import EmailAddress
-
-        email_address = EmailAddress.objects.create(
-            user=user,
-            email=user.email,
-            primary=True,
-            verified=False,
-        )
-        email_address.send_confirmation(request)
+        # The address must be verified before logging in. The account exists by
+        # now and the code is spent, so a failing mail provider mustn't turn
+        # into an error page: the user can ask for the email again.
+        try:
+            email_address.send_confirmation(request)
+        except Exception:
+            logger.exception("Could not send the verification email after signup")
+            messages.warning(
+                request,
+                "Your account was created, but we couldn't send the verification "
+                "email. Please request a new one here in a few minutes.",
+            )
+            return redirect("resend_verification")
 
         messages.info(
             request,
@@ -413,7 +492,11 @@ class MyInvitesView(LoginRequiredMixin, View):
             )
         return render(request, "accounts/my_invites.html", context)
 
+    @transaction.atomic
     def post(self, request):
+        # Lock the user's row, so a double submit waits here and then sees the
+        # first request's batch.
+        User.objects.select_for_update().get(pk=request.user.pk)
         if not self._can_generate(request.user):
             messages.warning(
                 request,
@@ -432,11 +515,12 @@ class MyInvitesView(LoginRequiredMixin, View):
             attempts += 1
             code = generate_claim_code()
             try:
-                ClaimCode.objects.create(
-                    code=code,
-                    expires_at=expires_at,
-                    created_by=request.user,
-                )
+                with transaction.atomic():
+                    ClaimCode.objects.create(
+                        code=code,
+                        expires_at=expires_at,
+                        created_by=request.user,
+                    )
                 codes.append(code)
             except IntegrityError:
                 continue

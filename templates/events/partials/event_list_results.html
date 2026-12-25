@@ -7,12 +7,14 @@
 </p>
 
 {% if events %}
-    {% regroup events by local_start_date as events_by_date %}
+    {% regroup events by listing_day as events_by_date %}
 
     <div class="event-list">
         {% for date_group in events_by_date %}
             <h2 class="section-rule">
-                {% if date_group.grouper >= week_start and date_group.grouper <= week_end %}
+                {% if date_group.grouper is None %}
+                    Ongoing
+                {% elif date_group.grouper >= week_start and date_group.grouper <= week_end %}
                     {{ date_group.grouper|date:"l" }}
                 {% else %}
                     {{ date_group.grouper|date:"l, j F" }}

@@ -12,6 +12,7 @@ from .views import (
     PublisherProfileView,
     RateLimitedLoginView,
     RateLimitedPasswordResetView,
+    ResendVerificationView,
 )
 
 urlpatterns = [
@@ -19,6 +20,11 @@ urlpatterns = [
         "email-verified/",
         EmailVerifiedView.as_view(),
         name="email_verified",
+    ),
+    path(
+        "resend-verification/",
+        ResendVerificationView.as_view(),
+        name="resend_verification",
     ),
     path(
         "login/",

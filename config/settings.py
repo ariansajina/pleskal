@@ -253,6 +253,10 @@ TRANSLATION_MIN_CONFIDENCE = env.float("TRANSLATION_MIN_CONFIDENCE", default=0.9
 # Server-side, cookieless analytics (analytics/middleware.py). Staff can view
 # the numbers at /stats/; the weekly digest emails a summary to ADMINS.
 ANALYTICS_ENABLED = env.bool("ANALYTICS_ENABLED", default=True)
+# Daily counters (searches included) older than this are deleted by
+# `purge_old_stats`, run at the end of run_scrapers. The dashboard's longest
+# period is 365 days, and the privacy page says a year.
+ANALYTICS_RETENTION_DAYS = env.int("ANALYTICS_RETENTION_DAYS", default=365)
 
 # Cloudflare R2 storage (production)
 if env("R2_BUCKET_NAME", default=None):
