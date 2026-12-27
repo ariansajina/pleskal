@@ -683,6 +683,95 @@ def test_scrape_detail_untimed_residency_spans_its_dates():
     assert split_days(result) == [result]
 
 
+def _detail_html_with_dates(*, time: str = "", worksharing: str = "", body: str = ""):
+    """A detail page whose date element runs 4-30 January 2027."""
+    return f"""
+    <html><body>
+      <div class="section-tag">IN DEPTH: THE WORK</div>
+      <div class="event-info">
+        <div class="info-row">
+          <div class="row-title">Date</div>
+          <div data-compare-dates="true" data-start="4.1.27" data-end="30.1.27"></div>
+        </div>
+        <div class="info-row">
+          <div class="row-title">Worksharing</div>
+          <div class="size-medium">{worksharing}</div>
+        </div>
+        <div class="info-row">
+          <div class="row-title">Time</div>
+          <div class="size-medium">{time}</div>
+        </div>
+      </div>
+      <div class="section-event-about">
+        <div class="body-text-container"><div class="w-richtext">{body}</div></div>
+      </div>
+    </body></html>
+    """
+
+
+def _scrape_card_with_hidden_end(detail_html: str) -> list[tuple]:
+    """Run scrape() for one card that hides its end date (30 January 2027)."""
+    listing_html = """
+    <html><body><div class="calendar-container">
+      <div class="calendar-event-teaser">
+        <a href="/en/events/in-depth-the-work">IN DEPTH: THE WORK</a>
+        <div class="event-teaser-date" data-compare-dates="true">
+          <div>January 4, 2027</div>
+          <div class="date-divider w-condition-invisible">-</div>
+          <div class="end-date w-condition-invisible">January 30, 2027</div>
+        </div>
+      </div>
+    </div></body></html>
+    """
+    session = MagicMock()
+    session.get.side_effect = [
+        MagicMock(text=listing_html),
+        MagicMock(text=detail_html),
+    ]
+    with (
+        patch("scrapers.hautscene.make_session", return_value=session),
+        patch("scrapers.hautscene.get_crawl_delay", return_value=None),
+    ):
+        records = scrape(delay=0)
+
+    def local(value: str | None) -> str | None:
+        if value is None:
+            return None
+        dt = datetime.datetime.fromisoformat(value).astimezone(CPH_TZ)
+        return dt.strftime("%Y-%m-%d %H:%M")
+
+    return [(local(r["start_datetime"]), local(r["end_datetime"])) for r in records]
+
+
+def test_scrape_untimed_residency_with_a_hidden_end_spans_its_dates():
+    assert _scrape_card_with_hidden_end(_detail_html_with_dates()) == [
+        ("2027-01-04 00:00", "2027-01-31 00:00")
+    ]
+
+
+def test_scrape_timed_listing_ignores_the_hidden_end():
+    html = _detail_html_with_dates(time="10:00 - 12:00")
+    assert _scrape_card_with_hidden_end(html) == [
+        ("2027-01-04 10:00", "2027-01-04 12:00")
+    ]
+
+
+def test_scrape_untimed_worksharing_ignores_the_hidden_end():
+    html = _detail_html_with_dates(worksharing="28.1.27")
+    assert _scrape_card_with_hidden_end(html) == [("2027-01-28 00:00", None)]
+
+
+def test_scrape_untimed_course_with_a_hidden_end_still_splits():
+    html = _detail_html_with_dates(
+        body="<p>Sessions: 4 January 2027, 16 January 2027 and 30 January 2027.</p>"
+    )
+    assert _scrape_card_with_hidden_end(html) == [
+        ("2027-01-04 00:00", None),
+        ("2027-01-16 00:00", None),
+        ("2027-01-30 00:00", None),
+    ]
+
+
 def test_scrape_detail_untimed_short_run_is_not_split_into_days():
     html = """
     <html><body>

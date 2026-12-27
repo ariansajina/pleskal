@@ -558,8 +558,8 @@ def scrape_detail(
     Scrape a single event detail page.
 
     ``listing_start_date`` and ``listing_end_date`` are pre-extracted from the
-    calendar listing page and used as the primary date source, since HAUT's
-    Webflow detail pages do not carry structured date metadata.
+    calendar listing page and used as the primary date source.  The detail
+    page's own end date only fills in for an untimed listing whose card hides it.
 
     Returns an event dict, or None on parse errors.
     """
@@ -590,10 +590,11 @@ def scrape_detail(
     # "Date" info-row, in case the listing date is unavailable.
     start_date_str = listing_start_date
     end_date_str = listing_end_date
+    date_elem = soup.select_one("[data-compare-dates='true']")
+    detail_end_str = str(date_elem.get("data-end", "")) if date_elem else ""
     if not start_date_str:
-        date_elem = soup.select_one("[data-compare-dates='true']")
         start_date_str = str(date_elem.get("data-start", "")) if date_elem else ""
-        end_date_str = str(date_elem.get("data-end", "")) if date_elem else ""
+        end_date_str = detail_end_str
     if not start_date_str:
         start_date_str = _get_info_row_value(info_div, "date")
         end_date_str = ""
@@ -606,7 +607,11 @@ def scrape_detail(
     worksharing_date = parse_date(_get_info_row_value(info_div, "worksharing"))
     if worksharing_date:
         start_date = worksharing_date
-        end_date_str = ""
+        end_date_str = detail_end_str = ""
+    # The calendar card can hide a residency's end date that the detail page
+    # shows.  Only a listing without a time takes it: with a time, a hidden end
+    # marks a course of sessions (see split_sessions), not one long event.
+    untimed_end_str = end_date_str or detail_end_str
 
     # Time row: look for a row labelled "time" or "Time"
     time_str = _get_info_row_value(info_div, "time")
@@ -626,9 +631,9 @@ def scrape_detail(
                 end_dt = combine_dt(end_day, end_time)
         except ValueError as exc:
             log.warning("Cannot parse time %r at %s: %s", time_str, url, exc)
-            start_dt, end_dt = _all_day_span(start_date, end_date_str)
+            start_dt, end_dt = _all_day_span(start_date, untimed_end_str)
     else:
-        start_dt, end_dt = _all_day_span(start_date, end_date_str)
+        start_dt, end_dt = _all_day_span(start_date, untimed_end_str)
 
     # ── Venue / address ───────────────────────────────────────────────────────
     place_text = _get_info_row_value(info_div, "place")
