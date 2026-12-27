@@ -394,7 +394,7 @@ AXES_DISABLE_ACCESS_LOG = True
 # Production uses the database cache so rate-limit counters (config/ratelimit.py)
 # and geocoding results (events/geocoding.py) are shared across gunicorn workers
 # and the cron services, and survive deploys. The table is created by
-# `createcachetable` in railway.toml's preDeployCommand. Dev and tests keep the
+# `createcachetable` in web-service's pre-deploy command. Dev and tests keep the
 # default per-process in-memory cache (no table needed).
 
 if DEBUG or "pytest" in _sys.modules:

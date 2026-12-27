@@ -3,7 +3,7 @@
 PostgreSQL database backup script for Railway.
 
 Backs up the database to Cloudflare R2 with gzip compression.
-Runs via railway.cron.toml on a scheduled interval.
+Runs as the backup-cron service on Railway (see deployment-notes.md).
 
 Environment variables:
   DATABASE_URL: PostgreSQL connection string (set by Railway)
