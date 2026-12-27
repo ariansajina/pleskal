@@ -44,6 +44,29 @@ Production uses two R2 buckets:
   deploy version.
 - Scraper and backup cron services run on schedule (see below).
 
+## Railway service settings
+
+These are set on each service in Railway (service → **Settings**), not in the
+repo. Keep this table in step with them.
+
+| Setting | web-service (staging + production) | scrape-cron | backup-cron | digest-cron |
+|---|---|---|---|---|
+| **Dockerfile path** | `/Dockerfile` | `/Dockerfile` | `/Dockerfile` | `/Dockerfile` |
+| **Start command** | none (the Dockerfile's `CMD`) | `python manage.py run_scrapers` | `python scripts/backup_db.py` | `python manage.py weekly_digest` |
+| **Pre-deploy command** | `python manage.py migrate --noinput && python manage.py createcachetable` | none | none | none |
+| **Healthcheck** | `/health/`, 30 s timeout | none | none | none |
+| **Restart policy** | On failure, 1 retry | Never | Never | Never |
+| **Cron schedule (UTC)** | none | `0 4 * * *` | `0 3 * * *` | `0 8 * * 1` |
+
+- The cron services share the web service's Dockerfile, so one without a start
+  command would run the web server instead of its job.
+- Without its pre-deploy command, `web-service` would go live without running
+  new migrations.
+- Changing a variable redeploys the service from the head of `main`, not from
+  the released tag. In production, pass `--skip-deploys` to `railway variables
+  --set` and let the next release pick the change up, unless `main` is ready to
+  go live.
+
 ## Cutting a release
 
 1. Merge changes to `main`. Staging auto-deploys; smoke-test there.
@@ -197,7 +220,7 @@ the deploy, check the service's **Metrics** tab. If memory climbs noticeably
 ### Health endpoints
 
 - `/health/` — shallow, always `200 ok`. Used by Railway's deploy
-  healthcheck (`railway.toml`), so a database blip can't block a deploy.
+  healthcheck, so a database blip can't block a deploy.
 - `/health/db/` — also runs `SELECT 1`; returns `503` when the database is
   unreachable. Point the UptimeRobot monitor here.
 
@@ -245,11 +268,10 @@ scheduled Cron Job service in the **production** environment only.
 
 | Setting | Value |
 |---|---|
-| **Config file path** | `railway.scrape-cron.toml` |
-| **Cron schedule** | `0 6 * * *` (daily at 06:00 UTC / 07:00–08:00 CET/CEST) |
-
-   `railway.scrape-cron.toml` sets the start command (`python manage.py
-   run_scrapers`) — no separate dashboard overrides needed.
+| **Dockerfile path** | `/Dockerfile` |
+| **Start command** | `python manage.py run_scrapers` |
+| **Restart policy** | Never |
+| **Cron schedule** | `0 4 * * *` (daily at 04:00 UTC / 05:00–06:00 CET/CEST) |
 
    `run_scrapers` already calls all `import_*` commands internally: it scrapes
    each source, writes a temp JSON file, and invokes the corresponding
@@ -270,6 +292,10 @@ scheduled Cron Job service in the **production** environment only.
    captures per-source exceptions tagged with the scraper name, and checks in
    with Sentry Crons — see [Cron monitors](#cron-monitors)).
 
+Sentry expects this job at 06:00 UTC by default, so also set
+`SENTRY_CRON_SCHEDULE` to `0 4 * * *` on this service (see
+[Cron monitors](#cron-monitors)).
+
 The staging environment has no scraper cron service. Test scraper changes
 manually against staging via the web service:
 
@@ -288,7 +314,7 @@ If `railway run` fails to resolve `postgres.railway.internal`, use
 - The command exits with code 1 if any source fails, which Railway will flag as
   a failed run (without alerting) and Sentry Crons records as a failed check-in.
 - Logs appear in the Railway service's **Logs** tab.
-- To run twice daily instead, change the schedule to `0 6,18 * * *`.
+- To run twice daily instead, change the schedule to `0 4,16 * * *`.
 
 ---
 
@@ -307,7 +333,9 @@ backups older than `DB_BACKUP_RETENTION_DAYS` from the same bucket.
 
 | Setting | Value |
 |---|---|
-| **Config file path** | `railway.backup-cron.toml` |
+| **Dockerfile path** | `/Dockerfile` |
+| **Start command** | `python scripts/backup_db.py` |
+| **Restart policy** | Never |
 | **Cron schedule** | `0 3 * * *` (daily at 03:00 UTC) |
 
 3. Under **Variables**, set:
@@ -339,11 +367,10 @@ backup crons:
 
 | Setting | Value |
 |---|---|
-| **Config file path** | `railway.digest-cron.toml` |
+| **Dockerfile path** | `/Dockerfile` |
+| **Start command** | `python manage.py weekly_digest` |
+| **Restart policy** | Never |
 | **Cron schedule** | `0 8 * * 1` (every Monday at 08:00 UTC) |
-
-   `railway.digest-cron.toml` sets the start command (`python manage.py
-   weekly_digest`) — no separate dashboard overrides needed.
 
 4. Under **Variables**, reference the same environment variables as the web
    service. Required: `DATABASE_URL`, `SECRET_KEY`, `PASSWORD_PEPPER`,

@@ -1,3 +1,0 @@
-[deploy]
-startCommand = "python scripts/backup_db.py"
-restartPolicyType = "NEVER"
