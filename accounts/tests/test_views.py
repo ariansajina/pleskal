@@ -427,6 +427,21 @@ class TestAccountDeleteView:
         event.refresh_from_db()
         assert event.submitted_by is None
 
+    def test_delete_keeping_events_still_removes_drafts(self):
+        from events.models import Event
+
+        user = UserFactory.create()
+        published = EventFactory.create(submitted_by=user)
+        EventFactory.create(submitted_by=user, is_draft=True)
+        other_draft = EventFactory.create(is_draft=True)
+        client = Client()
+        client.force_login(user)
+        client.post("/accounts/delete/", {"password": "testpass123"})
+        assert set(Event.objects.values_list("pk", flat=True)) == {
+            published.pk,
+            other_draft.pk,
+        }
+
     def test_delete_with_delete_posts_removes_events(self):
         from events.models import Event
 

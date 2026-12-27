@@ -1,5 +1,6 @@
 """Cache-based rate limiting utilities for protecting sensitive endpoints."""
 
+import ipaddress
 import time
 
 from django.core.cache import cache
@@ -7,13 +8,23 @@ from django.http import HttpResponse
 
 
 def get_client_ip(request):
-    """Extract client IP from request, respecting X-Forwarded-For.
+    """The visitor's IP address, as reported by Railway's edge.
 
-    Reads the *rightmost* entry from X-Forwarded-For, which is the address
-    appended by the last trusted proxy (e.g. Railway's load balancer).
-    The leftmost entry is client-supplied and trivially spoofable.
-    Falls back to REMOTE_ADDR when the header is absent.
+    Railway's edge overwrites X-Real-IP on every request, so a client can't
+    choose it, and behind Cloudflare sets it to the visitor's address (from
+    CF-Connecting-IP, only trusted on connections from Cloudflare). The last
+    X-Forwarded-For entry is a proxy there, shared by unrelated visitors, and
+    CF-Connecting-IP itself can be forged via the *.up.railway.app domain, so
+    neither is used on Railway. See deployment-notes.md "Client IP".
+
+    Without a valid X-Real-IP, falls back to the last X-Forwarded-For entry
+    (the only one a client can't supply), then REMOTE_ADDR.
     """
+    real_ip = request.META.get("HTTP_X_REAL_IP", "").strip()
+    try:
+        return str(ipaddress.ip_address(real_ip))
+    except ValueError:
+        pass
     x_forwarded_for = request.META.get("HTTP_X_FORWARDED_FOR")
     if x_forwarded_for:
         return x_forwarded_for.split(",")[-1].strip()

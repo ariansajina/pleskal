@@ -138,6 +138,24 @@ class TestGetClientIp:
         )
         assert get_client_ip(request) == "1.2.3.4"
 
+    def test_prefers_x_real_ip(self, rf):
+        # As sent by Railway's edge: the last X-Forwarded-For entry is a proxy.
+        from config.ratelimit import get_client_ip
+
+        request = rf.get(
+            "/",
+            HTTP_X_REAL_IP="81.2.69.142",
+            HTTP_X_FORWARDED_FOR="81.2.69.142, 79.127.224.65",
+            REMOTE_ADDR="100.64.0.2",
+        )
+        assert get_client_ip(request) == "81.2.69.142"
+
+    def test_invalid_x_real_ip_falls_back(self, rf):
+        from config.ratelimit import get_client_ip
+
+        request = rf.get("/", HTTP_X_REAL_IP="nonsense", REMOTE_ADDR="5.5.5.5")
+        assert get_client_ip(request) == "5.5.5.5"
+
 
 # ---------------------------------------------------------------------------
 # Login rate limiting

@@ -9,9 +9,16 @@ The Railway project has two environments:
 | `staging` | Auto-deploys on every push to `main` | Pre-production testing |
 | `production` | Deploys only when a `v*` tag is pushed to GitHub | Live site |
 
-Each environment has its own Postgres database, R2 bucket, and secrets. The two
-must never share `PASSWORD_PEPPER` (different DBs require different peppers) or
-`SECRET_KEY`.
+Each environment has its own Postgres database, R2 image bucket, and secrets.
+The two must never share `PASSWORD_PEPPER` (different DBs require different
+peppers) or `SECRET_KEY`.
+
+Production uses two R2 buckets:
+
+| Bucket | Used by | Public access |
+|---|---|---|
+| `pleskal-images` | web-service, scrape-cron | Yes, serves event images |
+| `pleskal-backups` | backup-cron | **No**: no `r2.dev` URL, no custom domain |
 
 ### Staging environment specifics
 
@@ -130,9 +137,17 @@ commands from a shell inside the service (see the scraper section below).
 **Rollback:** safe. Older releases ignore the `thumbnail` column, and the files
 under `events/thumbs/` are only orphaned, not referenced by anything else.
 
+### Client IP
+
+Rate limits, login lockouts and unique-visitor counts need each visitor's own
+IP address. `config.ratelimit.get_client_ip` reads `X-Real-IP`: Railway's edge
+overwrites it on every request and, behind Cloudflare, sets it to the visitor's
+address. The last `X-Forwarded-For` entry is a proxy shared by many visitors.
+If another proxy is ever put between Railway's edge and the app, revisit this.
+
 ### Media domain
 
-Event images live in the R2 bucket. Serve them from a custom domain connected
+Event images live in the R2 image bucket. Serve them from a custom domain connected
 to the bucket (R2 → bucket → **Settings** → **Custom Domains**, e.g.
 `media.pleskal.dk`) and set `CDN_DOMAIN` to it on every service. The bucket's
 `*.r2.dev` URL is meant for development: Cloudflare rate-limits it and never
@@ -274,6 +289,39 @@ If `railway run` fails to resolve `postgres.railway.internal`, use
   a failed run (without alerting) and Sentry Crons records as a failed check-in.
 - Logs appear in the Railway service's **Logs** tab.
 - To run twice daily instead, change the schedule to `0 6,18 * * *`.
+
+---
+
+## Database backup cron job (Railway, production only)
+
+`scripts/backup_db.py` dumps the database with `pg_dump`, compresses it and
+uploads it to R2 as `backups/pleskal_<timestamp>.sql.gz`. It then deletes
+backups older than `DB_BACKUP_RETENTION_DAYS` from the same bucket.
+
+### Setup
+
+1. In Cloudflare, create an R2 bucket for backups only. Leave its public
+   `r2.dev` URL disabled and don't connect a custom domain.
+2. In the Railway production environment, add a service from the same GitHub
+   repo and configure:
+
+| Setting | Value |
+|---|---|
+| **Config file path** | `railway.backup-cron.toml` |
+| **Cron schedule** | `0 3 * * *` (daily at 03:00 UTC) |
+
+3. Under **Variables**, set:
+   - `DATABASE_URL`: reference the Postgres service.
+   - `R2_BUCKET_NAME`: `pleskal-backups`. Set it on this service itself; don't
+     reference the web service's value, which is the public image bucket.
+   - `R2_ACCESS_KEY`, `R2_SECRET_KEY`, `R2_ENDPOINT_URL`: a key with **Object
+     Read & Write** on the backup bucket, ideally limited to that bucket.
+   - `DB_BACKUP_RETENTION_DAYS`: `10` in production (the script's default is
+     30).
+   - Recommended: `SENTRY_DSN` and `SENTRY_ENVIRONMENT` (see
+     [Cron monitors](#cron-monitors)).
+4. Run the job once from the Railway dashboard and check that the file appears
+   in `pleskal-backups`.
 
 ---
 

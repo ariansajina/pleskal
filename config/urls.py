@@ -53,6 +53,7 @@ def robots_txt(request):
         "Disallow: /accounts/profile/",
         "Disallow: /accounts/invites/",
         "Disallow: /accounts/email-verified/",
+        "Disallow: /accounts/resend-verification/",
         "Disallow: /admin/",
         "Disallow: /claim/",
         "Disallow: /markdownx/",

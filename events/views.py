@@ -21,7 +21,14 @@ from config.ratelimit import RateLimitMixin
 
 from .forms import EventForm
 from .images import validate_and_process
-from .models import Event, EventCategory, hidden_events_q
+from .models import (
+    OVERNIGHT_END,
+    Event,
+    EventCategory,
+    current_events_q,
+    hidden_events_q,
+    past_events_q,
+)
 from .series import (
     Scope,
     attach_series_cards,
@@ -385,7 +392,13 @@ def _filtered_event_queryset(request):
     if date_from:
         d = _parse_date_safe(date_from)
         if d:
-            qs = qs.filter(start_datetime__gte=_local_midnight(d))
+            # Overlap, not just starts: an event that began earlier is still
+            # listed on the days it runs. One ending by OVERNIGHT_END on the
+            # first day was the night before's.
+            morning = _local_midnight(d) + datetime.timedelta(hours=OVERNIGHT_END.hour)
+            qs = qs.filter(
+                Q(start_datetime__gte=_local_midnight(d)) | Q(end_datetime__gt=morning)
+            )
     if date_to:
         d = _parse_date_safe(date_to)
         if d:
@@ -495,6 +508,16 @@ class _KnownCountPaginator(Paginator):
 UNUSED_LISTING_FIELDS = ("description", "description_da", "description_en")
 
 
+def _set_listing_days(events, *, group_ongoing, now) -> None:
+    """Set each event's `listing_day`: the day heading it is listed under, or
+    None ("Ongoing") for one that began before today and is still running."""
+    today = timezone.localdate()
+    for event in events:
+        day = event.local_start_date
+        ongoing = group_ongoing and day < today and not event.is_over(now)
+        event.listing_day = None if ongoing else day
+
+
 class EventListView(RateLimitMixin, View):
     rate_limit_key = "event_list"
     rate_limit_limit = PUBLIC_BROWSE_RATE_LIMIT
@@ -516,8 +539,8 @@ class EventListView(RateLimitMixin, View):
         # paginator reuses it instead of running its own COUNT(*), so the
         # (possibly search-filtered) set is scanned once rather than again.
         now = timezone.now()
-        upcoming = Q(start_datetime__gte=now)
-        past = Q(start_datetime__lt=now)
+        upcoming = current_events_q(now)
+        past = past_events_q(now)
         counts = qs.annotate(series_group=series_group()).aggregate(
             upcoming=Count("series_group", filter=upcoming, distinct=True),
             past=Count("series_group", filter=past, distinct=True),
@@ -564,6 +587,17 @@ class EventListView(RateLimitMixin, View):
             dated,
             range_active=date_range_active,
             single_day=bool(date_from and date_from == filter_state["date_to"]),
+        )
+        range_start = _parse_date_safe(date_from) if date_from else None
+        _set_listing_days(
+            page_obj.object_list,
+            # Only where they all sort first: not among past events.
+            group_ongoing=(
+                range_start is not None and range_start >= timezone.localdate()
+                if date_range_active
+                else not show_past
+            ),
+            now=now,
         )
 
         # Build a query string with all current params except `page`, so

@@ -32,3 +32,13 @@ updates:
       github-actions:
         patterns:
           - "*"
+
+  # uv in the Dockerfile. Python and Node upgrades are made by hand, together
+  # with .python-version and the lockfiles.
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    ignore:
+      - dependency-name: "python"
+      - dependency-name: "node"

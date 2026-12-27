@@ -27,9 +27,9 @@ jobs:
           persist-credentials: false
 
       - name: Install Railway CLI
-        run: |
-          bash <(curl -fsSL https://railway.com/install.sh)
-          echo "$HOME/.railway/bin" >> $GITHUB_PATH
+        # A pinned release from npm rather than a script piped from the web:
+        # this job holds the production token.
+        run: npm install --global --no-audit --no-fund @railway/cli@5.91.2
 
       - name: Set APP_VERSION on web service
         run: railway variables --set "APP_VERSION=${{ github.ref_name }}" --service ${{ secrets.RAILWAY_PROD_SERVICE_ID }} --skip-deploys

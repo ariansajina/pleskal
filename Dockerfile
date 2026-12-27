@@ -8,10 +8,15 @@ COPY static ./static
 RUN npm run css:build
 
 
+# Pinned, so a build only changes when we change it (bumped by Dependabot,
+# which reads FROM lines).
+FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
+
+
 FROM python:3.14-slim
 
 # Copy uv binary from official distroless image
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+COPY --from=uv /uv /uvx /bin/
 
 # Install PostgreSQL client 18 with PGDG repository
 RUN apt update && \
@@ -61,6 +66,11 @@ RUN uv sync --frozen --no-dev && \
 
 # Ensure the venv is in PATH
 ENV PATH="/app/.venv/bin:$PATH"
+
+# Run as an unprivileged user. /app stays owned by root, so the app can't
+# rewrite its own code; anything it writes goes to R2, Postgres or /tmp.
+RUN useradd --create-home --uid 10001 app
+USER app
 
 # 2 processes x 4 threads: requests waiting on I/O (Postgres, R2, Nominatim
 # geocoding on event save) no longer block a whole worker. Each thread keeps
